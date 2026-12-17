@@ -90,3 +90,19 @@ All core bot decisions execute in **< 5 ms on a single CPU core** with zero exte
 | **Hand Replay Redaction** | `server/db.ts` strips unrevealed hole cards before persisting to `hand_history`. `server/handPersistence.ts` resolves hands by exact `handNumber` and upserts `(room_id, hand_number)` so consecutive hands and post-showdown card reveals persist cleanly without skipping or duplication. |
 | **Anti-Spoofing** | Account stats (`points`, `netChips`, `handsPlayed`, `achievements`) are updated authoritatively on server showdown; client `/api/auth/sync-outcome` only syncs avatar preferences. |
 | **Rate Limiting** | Sliding-window per-IP limiters (`server/rateLimiter.ts`) guard OTP sends/verifications, room creation, GTO solver calls, Persona AI, and WebSocket message floods. |
+
+---
+
+## 4. LLM Agent Players (`pi-agent-core`)
+
+Rooms can be created with `botEngine: 'agent'` (room creation UI / `POST /api/rooms` / WS `create_room`), keeping the default GTO rooms unchanged. Each Agent bot owns one long-lived `@mariozechner/pi-agent-core` `Agent` whose transcript spans the whole room session, so it remembers previous hands like a human regular.
+
+- **Tools (only two)**:
+  - `poker_action` — `fold / check / call / bet / raise / all_in`; validated against `getAvailableActions` (amount = target total on the street), applied through `applyPlayerAction`, and returns `terminate: true` to end the turn.
+  - `table_chat` — public table chat via `table_chat` (sanitized, max 4 per activation, ≥1.2s spacing); can be called multiple times.
+- **Observation input** (`server/agentPlayer/agentPrompt.ts`): built strictly from `sanitizeTableForPlayer(state, botId)` — own hole cards, board, players/stacks/pot, current-hand action line, legal action ranges, incremental public events and table chat. No GTO advice, equity or pot-odds calculations, and no unrevealed opponent hole cards.
+- **Context management** (`server/agentPlayer/agentContext.ts`): each new hand starts with a `【第 N 手开始】` marker in the prompt transcript. `transformContext` trims only at hand boundaries once the transcript exceeds `AGENT_BOT_CONTEXT_HANDS + 5` hands, dropping down to the latest `AGENT_BOT_CONTEXT_HANDS` hands and prepending deterministic one-line hand summaries. Tool calls and their results are never separated; `state.messages` keeps the full history for debugging.
+- **Activation** (`server/agentPlayer/agentManager.ts` / `agentPlayer.ts`): one serial task queue per Agent. Turn decisions have no deadline (`turnDeadline = null`, watchdog skips Agent seats) and may call `table_chat` before `poker_action`; off-turn activations (human `@` mention, nudge, showdown for surviving Agents) only allow chat. Turn work preempts queued reactions; stale reactions (>10s) are dropped; Agent chat never triggers other Agents.
+- **Failure handling**: no GTO fallback. API errors, thinking timeout (`AGENT_MAX_THINK_MS`) or 3 unanswered reminders leave the hand paused on that Agent's turn with `agentStatus = 'error'` / `agentError`, shown as a red banner + Retry button. Any seated human can send `agent_retry`; the Agent reuses the same transcript and runtime config for another attempt.
+- **Debug mode** (`AGENT_DEBUG=true`, local/test only): `AgentDebugStore` keeps the latest 300 `AgentDecisionTrace` records per room, streams prompt/thinking/text/tool/action/usage events over `agent_debug_subscribe`, and appends completed traces to `DATA_DIR/agent-traces/<roomId>/<date>.jsonl`. The client `AgentDebugDrawer` shows per-Agent tabs, timelines, system prompt, trimmed LLM context, observation, thinking stream, tool calls and hole cards, with JSON export.
+- **Configuration**: `AGENT_BOT_PROVIDER`, `AGENT_BOT_MODEL`, `AGENT_BOT_THINKING`, optional `AGENT_BOT_API_KEY` (falls back to provider env keys), `AGENT_BOT_CONTEXT_HANDS`, `AGENT_BOT_SHOWDOWN_REACT`, `AGENT_MAX_THINK_MS`, `AGENT_DEBUG`. `/api/health` reports the resolved Agent config without the API key.

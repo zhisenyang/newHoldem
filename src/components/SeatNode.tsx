@@ -143,6 +143,10 @@ export function SeatNode({
     return 'border-[#64829E]/50 bg-[#0F171E]/94 text-[#B8D0E4]';
   })();
   const hasTimedTurn = turnTimeoutSec > 0 && secondsRemaining !== null;
+  const isAgentPlayer = Boolean(player.isAgent);
+  const agentThinking = isTurn && player.agentStatus === 'thinking';
+  const agentErrored =
+    player.agentStatus === 'error' || Boolean(player.agentError);
   const turnPct =
     isTurn && hasTimedTurn
       ? Math.max(0, Math.min(100, (secondsRemaining / turnTimeoutSec) * 100))
@@ -363,6 +367,23 @@ export function SeatNode({
                       className="shrink-0"
                     />
                   )}
+                  {isAgentPlayer && (
+                    <span
+                      title="LLM Agent 牌手"
+                      className="shrink-0 rounded border border-[#9B7BD4]/50 bg-[#2A1E3F]/80 px-1 py-[0.5px] text-[9px] font-bold tracking-wider text-[#D8C4FF]"
+                    >
+                      AI
+                    </span>
+                  )}
+                  {agentErrored && (
+                    <span
+                      title={player.agentError ?? 'Agent 决策失败'}
+                      data-testid={`agent-error-mark-${player.id}`}
+                      className="shrink-0 rounded border border-[#EF4444]/55 bg-[#2A1215]/90 px-1 py-[0.5px] text-[9px] font-bold tracking-wider text-[#FCA5A5]"
+                    >
+                      出错
+                    </span>
+                  )}
                 </div>
               </div>
 
@@ -374,7 +395,20 @@ export function SeatNode({
                 >
                   {player.chips.toLocaleString()}
                 </span>
-                {isFolded ? null : isTurn && hasTimedTurn ? (
+                {isFolded ? null : agentThinking ? (
+                  <span
+                    data-testid={`agent-thinking-${player.id}`}
+                    className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#C4A6F0]"
+                  >
+                    {player.currentBet > 0 && (
+                      <span className="font-mono-num text-[11px] font-normal text-[#9AA5A0]">
+                        注 {player.currentBet}
+                      </span>
+                    )}
+                    <span className="inline-block h-1.5 w-1.5 animate-pulse rounded-full bg-[#C4A6F0]" />
+                    <span>思考中…</span>
+                  </span>
+                ) : isTurn && hasTimedTurn ? (
                   <span className="inline-flex items-center gap-1.5 font-mono-num text-xs font-semibold">
                     {player.currentBet > 0 && (
                       <span className="text-[11px] font-normal text-[#9AA5A0]">
@@ -594,8 +628,24 @@ export function SeatNode({
                   />
                 )}
                 {player.isBot && (
-                  <span className="shrink-0 text-[10px] font-normal text-[#7B8580]">
-                    陪练
+                  <span
+                    className={`shrink-0 text-[10px] font-normal ${
+                      isAgentPlayer
+                        ? 'rounded border border-[#9B7BD4]/45 bg-[#2A1E3F]/70 px-1 py-[0.5px] font-bold tracking-wider text-[#D8C4FF]'
+                        : 'text-[#7B8580]'
+                    }`}
+                    title={isAgentPlayer ? 'LLM Agent 牌手' : 'GTO 规则陪练'}
+                  >
+                    {isAgentPlayer ? 'AI' : '陪练'}
+                  </span>
+                )}
+                {agentErrored && (
+                  <span
+                    title={player.agentError ?? 'Agent 决策失败'}
+                    data-testid={`agent-error-mark-${player.id}`}
+                    className="shrink-0 rounded border border-[#EF4444]/55 bg-[#2A1215]/90 px-1 py-[0.5px] text-[9px] font-bold tracking-wider text-[#FCA5A5]"
+                  >
+                    出错
                   </span>
                 )}
               </div>
@@ -610,7 +660,18 @@ export function SeatNode({
                 {player.chips.toLocaleString()}
               </span>
 
-              {isFolded ? null : isTurn && secondsRemaining !== null ? (
+              {isFolded ? null : agentThinking ? (
+                <span
+                  data-testid={`agent-thinking-${player.id}`}
+                  className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#C4A6F0]"
+                >
+                  {player.currentBet > 0 && (
+                    <span className="font-normal text-[#9AA5A0]">注 {player.currentBet}</span>
+                  )}
+                  <span className="inline-block h-1.5 w-1.5 animate-pulse rounded-full bg-[#C4A6F0]" />
+                  <span>思考中…</span>
+                </span>
+              ) : isTurn && secondsRemaining !== null ? (
                 <span className="inline-flex items-center gap-1 font-mono-num text-[11px] font-semibold">
                   {player.currentBet > 0 && (
                     <span className="font-normal text-[#9AA5A0]">注 {player.currentBet}</span>

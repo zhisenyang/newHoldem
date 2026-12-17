@@ -13,7 +13,7 @@ import type {
 } from '../shared/achievements';
 import { sanitizeAvatar } from '../shared/avatarUtils';
 import { resolvePlayerAvatarProfile, type RankTier } from '../shared/playerProfile';
-import type { LeaderboardEntry, RoomSummary } from '../shared/types';
+import type { BotEngine, LeaderboardEntry, RoomSummary } from '../shared/types';
 import { useAuth } from '../context/AuthContext';
 import type { PersonalCenterTab } from './PersonalCenterModal';
 import { PlayerAvatar } from './PlayerAvatar';
@@ -42,6 +42,7 @@ interface TitleScreenProps {
     turnTimeoutSec: number;
     allowRebuy?: boolean;
     botAutoReveal?: boolean;
+    botEngine?: BotEngine;
   }) => Promise<RoomSummary | null>;
   onDeleteRoom: (roomId: string) => Promise<void> | void;
   onOpenPersonalCenter: (tab?: PersonalCenterTab) => void;
@@ -114,6 +115,7 @@ export function TitleScreen({
   const [turnTimeoutSec, setTurnTimeoutSec] = useState<number>(30);
   const [allowRebuy, setAllowRebuy] = useState<boolean>(true);
   const [botAutoReveal, setBotAutoReveal] = useState<boolean>(false);
+  const [botEngine, setBotEngine] = useState<BotEngine>('gto');
   const [creating, setCreating] = useState(false);
 
   const avatar = sanitizeAvatar(initialAvatar);
@@ -196,6 +198,7 @@ export function TitleScreen({
         turnTimeoutSec: safeTurnTimeout,
         allowRebuy,
         botAutoReveal,
+        botEngine,
       });
       if (created) {
         setNewTableName('');
@@ -592,6 +595,46 @@ export function TitleScreen({
                 </div>
               </div>
 
+              <div>
+                <div className="mb-1.5 flex items-center justify-between">
+                  <span className="text-[11px] font-medium text-[#A1ABA6]">Bot 引擎</span>
+                  <span className="text-[11px] text-[#8CC9AA]">
+                    {botEngine === 'agent' ? 'LLM Agent（pi-agent-core）' : 'GTO v3 规则引擎'}
+                  </span>
+                </div>
+                <div className="grid grid-cols-2 gap-1.5">
+                  <button
+                    type="button"
+                    data-testid="bot-engine-gto"
+                    aria-pressed={botEngine === 'gto'}
+                    onClick={() => setBotEngine('gto')}
+                    className={`touch-manipulation h-8 rounded border text-xs font-semibold transition-colors cursor-pointer ${
+                      botEngine === 'gto'
+                        ? 'border-[#D4A853] bg-[#D4A853]/18 text-[#F5E4B8]'
+                        : 'border-white/[0.1] bg-[#080A0B] text-[#949E99] hover:text-white'
+                    }`}
+                  >
+                    GTO 引擎
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="bot-engine-agent"
+                    aria-pressed={botEngine === 'agent'}
+                    onClick={() => setBotEngine('agent')}
+                    className={`touch-manipulation h-8 rounded border text-xs font-semibold transition-colors cursor-pointer ${
+                      botEngine === 'agent'
+                        ? 'border-[#D4A853] bg-[#D4A853]/18 text-[#F5E4B8]'
+                        : 'border-white/[0.1] bg-[#080A0B] text-[#949E99] hover:text-white'
+                    }`}
+                  >
+                    Agent（LLM）
+                  </button>
+                </div>
+                <p className="mt-1.5 text-[11px] leading-relaxed text-[#838D88]">
+                  Agent 引擎：陪练由 LLM 通过 poker_action / table_chat 工具自主决策，不设回合倒计时，出错时暂停等待重试。
+                </p>
+              </div>
+
               <label
                 htmlFor="create-allow-rebuy-checkbox"
                 className="flex items-start gap-2.5 rounded border border-white/[0.08] bg-[#080A0B]/70 px-3 py-2.5 cursor-pointer hover:border-white/[0.16] transition-colors select-none"
@@ -721,6 +764,12 @@ export function TitleScreen({
                         <>
                           <span aria-hidden="true">·</span>
                           <span className="text-[#8CC9AA] font-medium">AI亮牌</span>
+                        </>
+                      )}
+                      {room.botEngine === 'agent' && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span className="text-[#C4A6F0] font-medium">Agent</span>
                         </>
                       )}
                       <span aria-hidden="true">·</span>

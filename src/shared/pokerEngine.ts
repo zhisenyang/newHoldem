@@ -1685,6 +1685,9 @@ export function sanitizeTableForPlayer(state: TableState, viewerId: string): Cli
       avatar: p.avatar,
       seatIndex: p.seatIndex,
       isBot: p.isBot,
+      isAgent: Boolean(p.isAgent),
+      agentStatus: p.agentStatus,
+      agentError: p.agentError ?? null,
       connected: p.connected,
       chips: p.chips,
       holeCards,
@@ -1734,6 +1737,7 @@ export function sanitizeTableForPlayer(state: TableState, viewerId: string): Cli
   return {
     roomId: state.roomId,
     hostId: state.hostId,
+    botEngine: state.botEngine,
     phase: state.phase,
     handNumber: state.handNumber,
     smallBlind: state.smallBlind,

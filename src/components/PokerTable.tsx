@@ -99,6 +99,8 @@ interface PokerTableProps {
   onToggleBotAutoReveal?: (enabled: boolean) => void;
   onAction: (action: PlayerAction) => void;
   onSendChat: (text: string) => void;
+  onRetryAgent?: (botId: string) => void;
+  onOpenAgentDebug?: () => void;
   onConfigureBotChat: (
     params: BotChatConfigRequest
   ) => Promise<{ ok: boolean; error?: string; status?: BotChatStatus }>;
@@ -155,6 +157,8 @@ export function PokerTable({
   onToggleBotAutoReveal,
   onAction,
   onSendChat,
+  onRetryAgent,
+  onOpenAgentDebug,
   onConfigureBotChat,
 }: PokerTableProps) {
   const [now, setNow] = useState(() => Date.now());
@@ -500,6 +504,12 @@ export function PokerTable({
   );
 
   const isHost = !table.hostId || table.hostId === myPlayerId;
+  const agentErrors = table.players.filter(
+    (p) => p.agentStatus === 'error' || Boolean(p.agentError)
+  );
+  const mentionTargets = table.players
+    .filter((p) => p.id !== myPlayerId && p.isBot)
+    .map((p) => ({ id: p.id, name: p.name, isAgent: p.isAgent }));
 
   const hasEnoughPlayersToStart =
     (table.phase === 'waiting' || table.phase === 'showdown') &&
@@ -815,6 +825,17 @@ export function PokerTable({
 
         {/* Clean Unboxed Right Controls */}
         <nav aria-label="牌桌工具" className="flex items-center gap-1 sm:gap-3 shrink-0">
+          {table.botEngine === 'agent' && table.agentDebugEnabled && onOpenAgentDebug && (
+            <button
+              type="button"
+              data-testid="open-agent-debug-btn"
+              onClick={onOpenAgentDebug}
+              aria-label="打开 Agent 调试面板"
+              className="touch-manipulation h-8 px-2 text-xs text-[#C4A6F0] hover:text-[#E3D4FF] transition-colors whitespace-nowrap cursor-pointer"
+            >
+              调试
+            </button>
+          )}
           {isDesktop && (
             <button
               type="button"
@@ -918,6 +939,32 @@ export function PokerTable({
 
       {/* Main Spatial Overlay */}
       <main className="mx-auto flex w-full max-w-6xl flex-1 flex-col justify-between px-3 py-2 sm:px-6 sm:py-3">
+        {agentErrors.length > 0 && (
+          <div
+            role="alert"
+            data-testid="agent-error-banner"
+            className="pointer-events-auto relative z-50 mx-auto mb-2 flex max-w-2xl flex-col gap-1.5 rounded-md border border-[#EF4444]/60 bg-[#231214]/95 px-3.5 py-2 text-xs text-[#FCA5A5] shadow-[0_8px_24px_rgba(0,0,0,0.6)]"
+          >
+            {agentErrors.map((agent) => (
+              <div key={agent.id} className="flex items-center justify-between gap-3">
+                <span className="min-w-0 break-words">
+                  {agent.name}（Agent）决策失败：{agent.agentError ?? '未知错误'}
+                </span>
+                {onRetryAgent && (
+                  <button
+                    type="button"
+                    data-testid={`agent-retry-btn-${agent.id}`}
+                    disabled={isReconnecting}
+                    onClick={() => onRetryAgent(agent.id)}
+                    className="touch-manipulation shrink-0 rounded border border-[#EF4444]/60 bg-[#3A171B] px-3 py-1 text-xs font-semibold text-[#FEE2E2] hover:bg-[#4A1B20] transition-colors disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer"
+                  >
+                    重试
+                  </button>
+                )}
+              </div>
+            ))}
+          </div>
+        )}
         {/* Top Perimeter: Whisper-Quiet Table Strip + Opponents (spaced clearly so bubbles never overlap pot bar) */}
         <div className="flex flex-col items-center gap-4 sm:gap-5">
           {(() => {
@@ -1410,6 +1457,7 @@ export function PokerTable({
         myPlayerId={myPlayerId}
         unreadCount={unreadCount}
         nowMs={chatNow}
+        mentionTargets={mentionTargets}
         onOpenChange={setChatOpen}
         onSendChat={onSendChat}
       />

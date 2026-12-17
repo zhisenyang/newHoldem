@@ -7,6 +7,16 @@ import path from "path";
 import { fileURLToPath } from "url";
 import { WebSocket, WebSocketServer } from "ws";
 import { EmailAuthStore } from "./server/authStore";
+import {
+  describeAgentBotHealth,
+  isAgentDebugEnabled,
+  validateAgentBotStartup,
+} from "./server/agentPlayer/agentConfig";
+import { AgentManager } from "./server/agentPlayer/agentManager";
+import {
+  normalizeAgentTurnDeadline,
+  shouldTurnWatchdogAct,
+} from "./server/agentPlayer/agentTurn";
 import { chooseBotAction } from "./server/botAi";
 import { chooseBotActionWithAiEnhancement } from "./server/botAiAdvisor";
 import {
@@ -82,9 +92,11 @@ import {
 } from "./src/shared/playerInsights";
 import type {
   BotChatStatus,
+  BotEngine,
   ChatMessage,
   ClientWsMessage,
   HandCategory,
+  PlayerAction,
   PlayerNudgeEvent,
   RoomSummary,
   ServerWsMessage,
@@ -165,6 +177,8 @@ interface RoomContext {
   botChatInFlight: boolean;
   handRecordedForHandNumber: number;
   opponentProfiler: SessionOpponentProfiler;
+  agentManager: AgentManager | null;
+  agentDebugSubscribers: Set<WebSocket>;
 }
 
 interface ClientSession {
@@ -309,7 +323,10 @@ function ensureDefaultClubRoom(): RoomContext {
       botChatInFlight: false,
       handRecordedForHandNumber: 0,
       opponentProfiler: new SessionOpponentProfiler(),
+      agentManager: null,
+      agentDebugSubscribers: new Set(),
     };
+    ctx.state.botEngine = "gto";
     rooms.set("CLUB01", ctx);
   }
   return ctx;
@@ -326,6 +343,7 @@ function createCustomRoom(params: {
   turnTimeoutSec?: number;
   allowRebuy?: boolean;
   botAutoReveal?: boolean;
+  botEngine?: BotEngine;
   creatorId?: string | null;
   creatorSecret?: string | null;
 }): { ok: true; ctx: RoomContext } | { ok: false; error: string } {
@@ -375,6 +393,7 @@ function createCustomRoom(params: {
   const hasServerKey = Boolean(process.env.DEEPSEEK_API_KEY?.trim());
   const cleanCreatorId = params.creatorId?.trim().slice(0, 48) || null;
   const cleanCreatorSecret = params.creatorSecret?.trim().slice(0, 64) || null;
+  const botEngine: BotEngine = params.botEngine === "agent" ? "agent" : "gto";
   const now = Date.now();
 
   const ctx: RoomContext = {
@@ -414,9 +433,99 @@ function createCustomRoom(params: {
     botChatInFlight: false,
     handRecordedForHandNumber: 0,
     opponentProfiler: new SessionOpponentProfiler(),
+    agentManager: null,
+    agentDebugSubscribers: new Set(),
   };
+  ctx.state.botEngine = botEngine;
   rooms.set(id, ctx);
+  if (botEngine === "agent") {
+    ctx.agentManager = createAgentManagerForContext(ctx);
+  }
   return { ok: true, ctx };
+}
+
+function createAgentManagerForContext(ctx: RoomContext): AgentManager {
+  const debugEnabled = isAgentDebugEnabled();
+  const dataDirRaw = (process.env.DATA_DIR ?? "./data").trim() || "./data";
+  return new AgentManager({
+    roomId: ctx.state.roomId,
+    getState: () => ctx.state,
+    applyAction: (botId, action) => {
+      const player = ctx.state.players.find((p) => p.id === botId);
+      if (!player) return { ok: false, error: "座位不存在" };
+      if (ctx.state.currentTurnPlayerId !== botId) {
+        return { ok: false, error: "当前不是你的行动回合" };
+      }
+      const label = (() => {
+        if (action.type === "fold") return "弃牌";
+        if (action.type === "check") return "让牌";
+        if (action.type === "call") {
+          const toCall = Math.max(
+            0,
+            ctx.state.currentBet - player.currentBet,
+          );
+          return toCall >= player.chips
+            ? `全下 ${player.currentBet + player.chips}`
+            : `跟注 ${Math.min(toCall, player.chips)}`;
+        }
+        if (action.type === "raise") {
+          const target = Math.floor(
+            action.amount ?? ctx.state.currentBet,
+          );
+          const isOpening = ctx.state.currentBet === 0;
+          const goesAllIn = player.chips <= target - player.currentBet;
+          if (goesAllIn) return `全下 ${target}`;
+          return isOpening ? `下注 ${target}` : `加注至 ${target}`;
+        }
+        return "已行动";
+      })();
+      ctx.opponentProfiler.observeAction(ctx.state, botId, action);
+      const res = applyPlayerAction(
+        ctx.state,
+        botId,
+        action,
+        Date.now(),
+        { stepAllIn: true },
+      );
+      if (!res.ok) {
+        return { ok: false, error: res.error ?? "操作无效" };
+      }
+      runtimeMetrics.botDecisionsCount += 1;
+      broadcastRoomState(ctx);
+      return { ok: true, label };
+    },
+    sendChat: (botId, text) => {
+      const now = Date.now();
+      const player = ctx.state.players.find((p) => p.id === botId);
+      const message: ChatMessage = {
+        id: `chat_${now.toString(36)}_${crypto.randomBytes(3).toString("hex")}`,
+        roomId: ctx.state.roomId,
+        playerId: botId,
+        playerName: player?.name ?? botId,
+        text,
+        createdAt: now,
+        isBot: true,
+      };
+      ctx.chatHistory = appendChatHistory(
+        ctx.chatHistory,
+        message,
+        MAX_CHAT_HISTORY,
+      );
+      broadcastRoomChat(ctx, message);
+      return message;
+    },
+    onStatusChange: () => {
+      if (!rooms.has(ctx.state.roomId)) return;
+      normalizeAgentTurnDeadline(ctx.state);
+      pushRoomStateToClients(ctx);
+    },
+    debugEmit: (message) => {
+      for (const ws of ctx.agentDebugSubscribers) {
+        sendJson(ws, message);
+      }
+    },
+    dataDir: debugEnabled ? dataDirRaw : null,
+  });
 }
 
 function getOrCreateRoom(roomId: string): RoomContext | null {
@@ -469,6 +578,17 @@ function clearRoomTimers(ctx: RoomContext): void {
     clearTimeout(ctx.botChatTimer);
     ctx.botChatTimer = null;
   }
+  if (ctx.agentManager) {
+    ctx.agentManager.disposeAll();
+    ctx.agentManager = null;
+  }
+  ctx.agentDebugSubscribers.clear();
+}
+
+function detachAgentDebugSubscriber(ws: WebSocket): void {
+  for (const ctx of rooms.values()) {
+    ctx.agentDebugSubscribers.delete(ws);
+  }
 }
 
 function deleteRoomById(roomId: string): { ok: boolean; error?: string } {
@@ -516,6 +636,7 @@ function toRoomSummary(ctx: RoomContext): RoomSummary {
     roomId: ctx.state.roomId,
     tableName: ctx.tableName,
     playerCount: ctx.state.players.length,
+    botEngine: ctx.state.botEngine ?? "gto",
     phase: ctx.state.phase,
     smallBlind: ctx.state.smallBlind,
     bigBlind: ctx.state.bigBlind,
@@ -576,7 +697,7 @@ function addSingleBotToRoom(ctx: RoomContext): { ok: boolean; error?: string } {
       achievementDates: botDates,
     });
   }
-  return addPlayerToTable(ctx.state, {
+  const added = addPlayerToTable(ctx.state, {
     id: botId,
     name: nextName,
     avatar: botAvatar,
@@ -586,6 +707,16 @@ function addSingleBotToRoom(ctx: RoomContext): { ok: boolean; error?: string } {
     level: botLevel,
     isBot: true,
   });
+  if (added.ok && ctx.state.botEngine === "agent") {
+    const botPlayer = ctx.state.players.find((p) => p.id === botId);
+    if (botPlayer) {
+      botPlayer.isAgent = true;
+      botPlayer.agentStatus = "idle";
+      botPlayer.agentError = null;
+      ctx.agentManager?.registerBot(botPlayer);
+    }
+  }
+  return added;
 }
 
 function getRoomSummaries(): RoomSummary[] {
@@ -630,6 +761,9 @@ function getEffectiveDeepSeekKey(ctx: RoomContext): string | null {
 }
 
 function getBotChatStatus(ctx: RoomContext): BotChatStatus {
+  if (ctx.state.botEngine === "agent") {
+    return { enabled: false, configured: false, source: "none" };
+  }
   const hasRoomKey = Boolean(ctx.deepseekApiKey?.trim());
   const hasServerKey = Boolean(process.env.DEEPSEEK_API_KEY?.trim());
   const source: BotChatStatus["source"] = hasRoomKey
@@ -662,6 +796,7 @@ function scheduleBotChatReaction(
   ctx: RoomContext,
   trigger: BotChatTrigger,
 ): void {
+  if (ctx.state.botEngine === "agent") return;
   if (!ctx.botChatEnabled) return;
   const apiKey = getEffectiveDeepSeekKey(ctx);
   if (!apiKey) return;
@@ -1068,7 +1203,11 @@ function recordShowdownIfNeeded(ctx: RoomContext): void {
 
   broadcastLeaderboard();
 
-  if (ctx.botChatEnabled && state.players.some((p) => p.isBot)) {
+  if (
+    ctx.state.botEngine !== "agent" &&
+    ctx.botChatEnabled &&
+    state.players.some((p) => p.isBot)
+  ) {
     const isBigPot = state.pot >= state.bigBlind * 8;
     const chance = isBigPot ? 0.78 : 0.45;
     if (cryptoRng() < chance) {
@@ -1081,11 +1220,29 @@ function recordShowdownIfNeeded(ctx: RoomContext): void {
   }
 }
 
+function pushRoomStateToClients(ctx: RoomContext): void {
+  normalizeAgentTurnDeadline(ctx.state);
+  const debugEnabled = ctx.agentManager?.isDebugEnabled() ?? false;
+  for (const session of sessions.values()) {
+    if (session.roomId === ctx.state.roomId && session.playerId) {
+      const view = sanitizeTableForPlayer(ctx.state, session.playerId);
+      if (view.botEngine === "agent") {
+        view.agentDebugEnabled = debugEnabled;
+      }
+      sendJson(session.ws, {
+        type: "table_state",
+        state: view,
+      });
+    }
+  }
+}
+
 function broadcastRoomState(ctx: RoomContext): void {
   ctx.lastActivityAt = Date.now();
   recordShowdownIfNeeded(ctx);
 
   const { state } = ctx;
+  normalizeAgentTurnDeadline(state);
   if (state.phase === "showdown") {
     const hasFundedHuman = state.players.some(
       (p) => !p.isBot && p.connected && p.chips > 0,
@@ -1101,14 +1258,8 @@ function broadcastRoomState(ctx: RoomContext): void {
     }
   }
 
-  for (const session of sessions.values()) {
-    if (session.roomId === ctx.state.roomId && session.playerId) {
-      sendJson(session.ws, {
-        type: "table_state",
-        state: sanitizeTableForPlayer(ctx.state, session.playerId),
-      });
-    }
-  }
+  ctx.agentManager?.syncTableState(state);
+  pushRoomStateToClients(ctx);
 
   scheduleAllInStepIfNeeded(ctx);
   scheduleAutoNextHandIfNeeded(ctx);
@@ -1212,6 +1363,14 @@ function scheduleBotTurnIfNeeded(ctx: RoomContext): void {
   );
   if (!activePlayer || !activePlayer.isBot) return;
 
+  if (activePlayer.isAgent) {
+    if (!ctx.agentManager) return;
+    if (activePlayer.agentStatus === "error") return;
+    normalizeAgentTurnDeadline(state);
+    ctx.agentManager.onTurn(activePlayer.id);
+    return;
+  }
+
   const thinkMs = 700 + crypto.randomInt(0, 1100);
   const scheduledHandNumber = state.handNumber;
   ctx.botTimer = setTimeout(() => {
@@ -1313,6 +1472,7 @@ function cleanupPlayerFromCurrentRoom(
   if (!session.roomId || !session.playerId) return;
   const ctx = rooms.get(session.roomId);
   const { roomId, playerId } = session;
+  detachAgentDebugSubscriber(session.ws);
 
   session.roomId = null;
   session.playerId = null;
@@ -1368,6 +1528,7 @@ function cleanupPlayerFromCurrentRoom(
 }
 
 async function startServer() {
+  validateAgentBotStartup();
   const app = express();
   app.disable("x-powered-by");
   if (TRUST_PROXY) {
@@ -1422,7 +1583,10 @@ async function startServer() {
       activeSessions: sessions.size,
       memoryRssMb: Math.round(process.memoryUsage().rss / (1024 * 1024)),
       persistence: "sqlite",
-      botEngine: "gto-v3-rnr",
+      botEngine: {
+        gto: "gto-v3-rnr",
+        agent: describeAgentBotHealth(),
+      },
       gtoSolverCacheSize: sharedGtoSpotCache.size,
       aiProviders: {
         deepseek: Boolean(process.env.DEEPSEEK_API_KEY?.trim()),
@@ -1778,6 +1942,7 @@ async function startServer() {
       turnTimeoutSec,
       allowRebuy,
       botAutoReveal,
+      botEngine,
     } = req.body ?? {};
     const created = createCustomRoom({
       tableName,
@@ -1790,6 +1955,7 @@ async function startServer() {
       allowRebuy: typeof allowRebuy === "boolean" ? allowRebuy : undefined,
       botAutoReveal:
         typeof botAutoReveal === "boolean" ? botAutoReveal : undefined,
+      botEngine: botEngine === "agent" ? "agent" : "gto",
       creatorId,
       creatorSecret,
     });
@@ -2067,6 +2233,7 @@ async function startServer() {
               typeof msg.botAutoReveal === "boolean"
                 ? msg.botAutoReveal
                 : undefined,
+            botEngine: msg.botEngine === "agent" ? "agent" : "gto",
             creatorId: session.playerId,
           });
           if (!created.ok) {
@@ -2486,6 +2653,60 @@ async function startServer() {
         const isRoomHost =
           !ctx.state.hostId || ctx.state.hostId === session.playerId;
 
+        if (msg.type === "agent_retry") {
+          if (typeof msg.botId !== "string") return;
+          const requester = ctx.state.players.find(
+            (p) => p.id === session.playerId && !p.isBot,
+          );
+          if (!requester) {
+            sendJson(ws, { type: "error", message: "仅牌桌上的真人玩家可重试" });
+            return;
+          }
+          if (ctx.state.botEngine !== "agent" || !ctx.agentManager) {
+            sendJson(ws, { type: "error", message: "当前牌桌未启用 Agent 引擎" });
+            return;
+          }
+          const target = ctx.state.players.find(
+            (p) => p.id === msg.botId && p.isAgent,
+          );
+          if (!target) {
+            sendJson(ws, { type: "error", message: "找不到该 Agent 牌手" });
+            return;
+          }
+          const res = ctx.agentManager.retry(msg.botId);
+          if (!res.ok) {
+            sendJson(ws, {
+              type: "error",
+              message: res.error ?? "重试 Agent 决策失败",
+            });
+          }
+          return;
+        }
+
+        if (msg.type === "agent_debug_subscribe") {
+          if (typeof msg.enabled !== "boolean") return;
+          const wantsEnabled = msg.enabled;
+          const debugEnabled = Boolean(ctx.agentManager?.isDebugEnabled());
+          if (wantsEnabled && debugEnabled && ctx.agentManager) {
+            ctx.agentDebugSubscribers.add(ws);
+            sendJson(ws, {
+              type: "agent_debug_snapshot",
+              roomId: ctx.state.roomId,
+              enabled: true,
+              traces: ctx.agentManager.getDebugTraces(),
+            });
+          } else {
+            ctx.agentDebugSubscribers.delete(ws);
+            sendJson(ws, {
+              type: "agent_debug_snapshot",
+              roomId: ctx.state.roomId,
+              enabled: false,
+              traces: [],
+            });
+          }
+          return;
+        }
+
         if (msg.type === "start_hand") {
           const previewDealer = resolveNextHandSeats(ctx.state).dealerSeatIndex;
           const starter = resolveNextHandStarter(ctx.state, previewDealer);
@@ -2624,11 +2845,15 @@ async function startServer() {
             createdAt: now,
           });
           if (target.isBot) {
-            scheduleBotChatReaction(ctx, {
-              kind: "nudge",
-              fromName: sender.name,
-              targetBotId: target.id,
-            });
+            if (ctx.state.botEngine === "agent") {
+              ctx.agentManager?.onNudge(sender.name, target.id);
+            } else {
+              scheduleBotChatReaction(ctx, {
+                kind: "nudge",
+                fromName: sender.name,
+                targetBotId: target.id,
+              });
+            }
           }
           return;
         }
@@ -2711,6 +2936,9 @@ async function startServer() {
             (p) => p.id === msg.botId && p.isBot,
           );
           if (!target) return;
+          if (target.isAgent) {
+            ctx.agentManager?.unregisterBot(target.id);
+          }
           removePlayerFromTable(ctx.state, target.id);
           ctx.botStats.delete(target.id);
           ctx.opponentProfiler.resetPlayer(target.id);
@@ -2819,11 +3047,15 @@ async function startServer() {
             MAX_CHAT_HISTORY,
           );
           broadcastRoomChat(ctx, chatMsg);
-          scheduleBotChatReaction(ctx, {
-            kind: "player_chat",
-            senderName: player.name,
-            text: cleanText,
-          });
+          if (ctx.state.botEngine === "agent") {
+            ctx.agentManager?.onHumanChat(player.id, player.name, cleanText);
+          } else {
+            scheduleBotChatReaction(ctx, {
+              kind: "player_chat",
+              senderName: player.name,
+              text: cleanText,
+            });
+          }
         }
       } catch (err) {
         console.error("[WS Message Error]", err);
@@ -2833,6 +3065,7 @@ async function startServer() {
 
     ws.on("close", () => {
       sessions.delete(ws);
+      detachAgentDebugSubscriber(ws);
       cleanupPlayerFromCurrentRoom(session, false);
     });
   });
@@ -2881,17 +3114,12 @@ async function startServer() {
     const now = Date.now();
     for (const ctx of rooms.values()) {
       const { state } = ctx;
-      if (
-        state.phase !== "waiting" &&
-        state.phase !== "showdown" &&
-        state.currentTurnPlayerId &&
-        state.turnDeadline &&
-        now >= state.turnDeadline
-      ) {
+      if (shouldTurnWatchdogAct(state, now)) {
         const turnPlayer = state.players.find(
           (p) => p.id === state.currentTurnPlayerId,
         );
         if (!turnPlayer) continue;
+        if (turnPlayer.isAgent) continue;
         const canCheck = state.currentBet <= turnPlayer.currentBet;
         const timeoutAction = { type: canCheck ? "check" : "fold" } as const;
         ctx.opponentProfiler.observeAction(state, turnPlayer.id, timeoutAction);

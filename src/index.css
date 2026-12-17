@@ -358,6 +358,17 @@ input[type='range'].poker-slider::-moz-range-thumb:hover {
   background: rgba(212, 168, 83, 0.38);
 }
 
+.hide-scrollbar {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+.hide-scrollbar::-webkit-scrollbar {
+  display: none;
+  width: 0;
+  height: 0;
+}
+
 /* Dynamic Achievement Unlock Choreography (compositor-only) */
 @keyframes achievementBannerIn {
   0% {

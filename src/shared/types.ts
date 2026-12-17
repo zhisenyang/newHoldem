@@ -63,12 +63,18 @@ export interface AvailableActions {
   maxRaiseTo: number;
 }
 
+export type BotEngine = 'gto' | 'agent';
+export type AgentStatus = 'idle' | 'thinking' | 'error';
+
 export interface TablePlayer {
   id: string;
   name: string;
   avatar?: string;
   seatIndex: number;
   isBot: boolean;
+  isAgent?: boolean;
+  agentStatus?: AgentStatus;
+  agentError?: string | null;
   connected: boolean;
   chips: number;
   holeCards: Card[];
@@ -325,6 +331,7 @@ export interface NextBlindPreview {
 export interface TableState {
   roomId: string;
   hostId: string | null;
+  botEngine?: BotEngine;
   phase: StreetPhase;
   handNumber: number;
   smallBlind: number;
@@ -368,6 +375,9 @@ export interface ClientPlayerView {
   avatar?: string;
   seatIndex: number;
   isBot: boolean;
+  isAgent?: boolean;
+  agentStatus?: AgentStatus;
+  agentError?: string | null;
   connected: boolean;
   chips: number;
   holeCards: Card[] | null; // null if hidden from viewer
@@ -391,6 +401,8 @@ export interface ClientPlayerView {
 export interface ClientTableView {
   roomId: string;
   hostId: string | null;
+  botEngine?: BotEngine;
+  agentDebugEnabled?: boolean;
   phase: StreetPhase;
   handNumber: number;
   smallBlind: number;
@@ -448,6 +460,7 @@ export interface RoomSummary {
   roomId: string;
   tableName: string;
   playerCount: number;
+  botEngine?: BotEngine;
   phase: StreetPhase;
   smallBlind: number;
   bigBlind: number;
@@ -483,6 +496,57 @@ export interface PlayerNudgeEvent {
   createdAt: number;
 }
 
+// Agent decision traces (debug mode)
+export type AgentTrigger =
+  | 'turn'
+  | 'mention'
+  | 'nudge'
+  | 'showdown'
+  | 'retry';
+
+export type AgentTraceEventKind =
+  | 'prompt'
+  | 'thinking'
+  | 'text'
+  | 'tool_call'
+  | 'tool_result'
+  | 'action'
+  | 'error'
+  | 'usage';
+
+export interface AgentTraceEvent {
+  kind: AgentTraceEventKind;
+  at: number;
+  data: unknown;
+}
+
+export interface AgentTraceUsage {
+  input: number;
+  output: number;
+  cacheRead: number;
+  costUsd: number;
+}
+
+export interface AgentDecisionTrace {
+  id: string;
+  roomId: string;
+  botId: string;
+  botName: string;
+  trigger: AgentTrigger;
+  handNumber: number;
+  street: StreetPhase;
+  startedAt: number;
+  endedAt?: number;
+  systemPrompt: string;
+  llmContext: unknown[];
+  observation: string;
+  holeCards?: string;
+  events: AgentTraceEvent[];
+  finalAction?: PlayerAction;
+  error?: string;
+  usage?: AgentTraceUsage;
+}
+
 // WebSocket protocol messages
 export type ClientWsMessage =
     | {
@@ -513,6 +577,7 @@ export type ClientWsMessage =
       turnTimeoutSec?: number;
       allowRebuy?: boolean;
       botAutoReveal?: boolean;
+      botEngine?: BotEngine;
     }
   | { type: 'delete_room'; roomId: string }
   | { type: 'leave_room' }
@@ -533,6 +598,8 @@ export type ClientWsMessage =
       manualBlindTarget?: ManualBlindTarget | null;
     }
   | { type: 'send_chat'; text: string }
+  | { type: 'agent_retry'; botId: string }
+  | { type: 'agent_debug_subscribe'; enabled: boolean }
   | { type: 'ping' };
 
 export type ServerWsMessage =
@@ -545,6 +612,24 @@ export type ServerWsMessage =
   | { type: 'bot_chat_status'; roomId: string; status: BotChatStatus }
   | { type: 'player_nudged'; nudge: PlayerNudgeEvent }
   | { type: 'achievement_unlocked'; achievementIds: AchievementId[] }
+  | {
+      type: 'agent_debug_snapshot';
+      roomId: string;
+      enabled: boolean;
+      traces: AgentDecisionTrace[];
+    }
+  | {
+      type: 'agent_debug_event';
+      roomId: string;
+      traceId: string;
+      botId: string;
+      event: AgentTraceEvent;
+    }
+  | {
+      type: 'agent_debug_trace_done';
+      roomId: string;
+      trace: AgentDecisionTrace;
+    }
   | { type: 'error'; message: string }
   | { type: 'pong' };
 

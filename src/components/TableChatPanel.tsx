@@ -18,6 +18,7 @@ interface TableChatPanelProps {
   myPlayerId: string;
   unreadCount: number;
   nowMs: number;
+  mentionTargets?: Array<{ id: string; name: string; isAgent?: boolean }>;
   onOpenChange: (open: boolean) => void;
   onSendChat: (text: string) => void;
 }
@@ -35,6 +36,7 @@ export function TableChatPanel({
   myPlayerId,
   unreadCount,
   nowMs,
+  mentionTargets = [],
   onOpenChange,
   onSendChat,
 }: TableChatPanelProps) {
@@ -108,6 +110,16 @@ export function TableChatPanel({
   const handlePhraseClick = (phrase: string) => {
     onSendChat(phrase);
     setTrayOpen(false);
+  };
+
+  const insertMention = (name: string) => {
+    const mention = `@${name} `;
+    setDraft((prev) => {
+      const base = prev.trim();
+      const next = base ? `${base} ${mention}` : mention;
+      return Array.from(next).slice(0, MAX_CHAT_LENGTH).join('');
+    });
+    inputRef.current?.focus();
   };
 
   return (
@@ -327,6 +339,29 @@ export function TableChatPanel({
             </div>
           )}
 
+          {/* Quick @-mention targets */}
+          {mentionTargets.length > 0 && (
+            <div
+              data-testid="chat-mention-row"
+              className="flex flex-wrap items-center gap-1.5 border-t border-white/[0.06] bg-[#080A0B]/60 px-2.5 py-1.5"
+            >
+              <span className="shrink-0 text-[10px] text-[#6F7B75]">@点名</span>
+              {mentionTargets.map((target) => (
+                <button
+                  key={target.id}
+                  type="button"
+                  data-testid={`chat-mention-${target.id}`}
+                  onClick={() => insertMention(target.name)}
+                  title={`点名 ${target.name}`}
+                  className="shrink-0 whitespace-nowrap rounded-full border border-white/[0.1] bg-white/[0.04] px-2 py-0.5 text-[10.5px] text-[#D6DDD9] hover:border-[#D4A853]/50 hover:text-[#F5E4B8] transition-colors cursor-pointer"
+                >
+                  @{target.name}
+                  {target.isAgent ? ' · AI' : ''}
+                </button>
+              ))}
+            </div>
+          )}
+
           {/* Clean Single-Row Composer */}
           <form
             onSubmit={handleSubmit}
@@ -356,7 +391,7 @@ export function TableChatPanel({
                 maxLength={MAX_CHAT_LENGTH}
                 value={draft}
                 onChange={(e) => setDraft(e.target.value)}
-                placeholder="说点什么…"
+                placeholder="说点什么… 输入 @名字 点名陪练"
                 aria-label="输入牌桌聊天内容"
                 className="h-7 min-w-0 flex-1 bg-transparent px-1.5 text-xs text-[#F3F1EC] placeholder:text-[#5F6964] focus:outline-none"
               />

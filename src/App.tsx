@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { AchievementUnlockBanner } from "./components/AchievementUnlockBanner";
+import { AgentDebugDrawer } from "./components/AgentDebugDrawer";
 import { EmailOtpModal } from "./components/EmailOtpModal";
 import { HandRankingsModal } from "./components/HandRankingsModal";
 import type { SessionReviewFetchResult } from "./components/HandReviewModal";
@@ -22,7 +23,9 @@ import {
 import { sanitizeAvatar } from "./shared/avatarUtils";
 import { appendChatHistory, MAX_CHAT_HISTORY } from "./shared/chatUtils";
 import type {
+  AgentDecisionTrace,
   BotChatStatus,
+  BotEngine,
   ChatMessage,
   ClientTableView,
   ClientWsMessage,
@@ -165,6 +168,11 @@ export default function App() {
     targetPlayerId: string;
     key: number;
   } | null>(null);
+  const [agentDebugOpen, setAgentDebugOpen] = useState(false);
+  const [agentDebugEnabled, setAgentDebugEnabled] = useState(false);
+  const [agentDebugTraces, setAgentDebugTraces] = useState<
+    AgentDecisionTrace[]
+  >([]);
 
   const { profile, updatePreferences, syncMatchOutcomeToCloud } = useAuth();
 
@@ -404,6 +412,52 @@ export default function App() {
           );
         } else if (msg.type === "bot_chat_status") {
           setBotChatStatus(msg.status);
+        } else if (msg.type === "agent_debug_snapshot") {
+          setAgentDebugEnabled(msg.enabled);
+          setAgentDebugTraces(msg.traces);
+        } else if (msg.type === "agent_debug_event") {
+          setAgentDebugTraces((prev) => {
+            const idx = prev.findIndex((trace) => trace.id === msg.traceId);
+            if (idx >= 0) {
+              const next = [...prev];
+              const trace = next[idx];
+              next[idx] = { ...trace, events: [...trace.events, msg.event] };
+              return next;
+            }
+            if (msg.event.kind !== "prompt") return prev;
+            const data = msg.event.data as {
+              trigger?: string;
+              text?: string;
+              botName?: string;
+              handNumber?: number;
+              street?: AgentDecisionTrace["street"];
+            } | null;
+            const placeholder: AgentDecisionTrace = {
+              id: msg.traceId,
+              roomId: msg.roomId,
+              botId: msg.botId,
+              botName: data?.botName ?? msg.botId,
+              trigger: data?.trigger === "reaction" ? "mention" : "turn",
+              handNumber: data?.handNumber ?? 0,
+              street: data?.street ?? "waiting",
+              startedAt: msg.event.at,
+              systemPrompt: "",
+              llmContext: [],
+              observation: data?.text ?? "",
+              events: [msg.event],
+            };
+            return [...prev, placeholder].slice(-300);
+          });
+        } else if (msg.type === "agent_debug_trace_done") {
+          setAgentDebugTraces((prev) => {
+            const filtered = prev.filter(
+              (trace) => trace.id !== msg.trace.id,
+            );
+            const merged = [...filtered, msg.trace].sort(
+              (a, b) => a.startedAt - b.startedAt,
+            );
+            return merged.slice(-300);
+          });
         } else if (msg.type === "player_nudged") {
           setLastNudge(msg.nudge);
           setNudgePulse({
@@ -453,6 +507,9 @@ export default function App() {
             configured: false,
             source: "none",
           });
+          setAgentDebugOpen(false);
+          setAgentDebugEnabled(false);
+          setAgentDebugTraces([]);
           setLastNudge(null);
           setScreen("title");
           setErrorMsg(msg.reason);
@@ -852,6 +909,7 @@ export default function App() {
       turnTimeoutSec: number;
       allowRebuy?: boolean;
       botAutoReveal?: boolean;
+      botEngine?: BotEngine;
     }): Promise<RoomSummary | null> => {
       try {
         const res = await fetch(getApiUrl("/api/rooms"), {
@@ -927,6 +985,9 @@ export default function App() {
     setTable(null);
     setChatMessages([]);
     setBotChatStatus({ enabled: false, configured: false, source: "none" });
+    setAgentDebugOpen(false);
+    setAgentDebugEnabled(false);
+    setAgentDebugTraces([]);
     setLastNudge(null);
     setScreen("title");
   }, [sendWs]);
@@ -1061,6 +1122,24 @@ export default function App() {
   const handleToggleCameraPreset = useCallback(() => {
     setCameraPreset((prev) => (prev === "classic" ? "overhead" : "classic"));
   }, []);
+
+  const handleRetryAgent = useCallback(
+    (botId: string) => {
+      sendWs({ type: "agent_retry", botId });
+    },
+    [sendWs],
+  );
+
+  const handleCloseAgentDebug = useCallback(() => {
+    setAgentDebugOpen(false);
+    sendWs({ type: "agent_debug_subscribe", enabled: false });
+  }, [sendWs]);
+
+  useEffect(() => {
+    if (!agentDebugOpen) return;
+    if (wsStatus !== "connected") return;
+    sendWs({ type: "agent_debug_subscribe", enabled: true });
+  }, [agentDebugOpen, wsStatus, table?.roomId, sendWs]);
 
   const handleInspectAchievementToast = useCallback(() => {
     setUnlockedToast([]);
@@ -1260,6 +1339,8 @@ export default function App() {
             }
             onAction={handleAction}
             onSendChat={(text) => sendWs({ type: "send_chat", text })}
+            onRetryAgent={handleRetryAgent}
+            onOpenAgentDebug={() => setAgentDebugOpen(true)}
             onConfigureBotChat={handleConfigureBotChat}
           />
         </div>
@@ -1336,6 +1417,15 @@ export default function App() {
         open={rankingsOpen}
         initialTab={rankingsTab}
         onClose={() => setRankingsOpen(false)}
+      />
+
+      <AgentDebugDrawer
+        open={agentDebugOpen}
+        onClose={handleCloseAgentDebug}
+        roomId={table?.roomId ?? activeRoomId}
+        enabled={agentDebugEnabled}
+        traces={agentDebugTraces}
+        players={table?.players ?? []}
       />
     </div>
   );

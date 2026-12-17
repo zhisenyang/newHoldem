@@ -1,5 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import {
+  normalizeAgentTurnDeadline,
+  shouldTurnWatchdogAct,
+} from './agentPlayer/agentTurn';
 import { EmailAuthStore } from './authStore';
 import { HoldemDatabase } from './db';
 import { evaluateGtoSpot } from './gtoCoach';
@@ -448,4 +452,33 @@ test('multi-hand persistence in the same room saves hand #1 through #4 without s
   } finally {
     db.close();
   }
+});
+
+test('Agent turn keeps turnDeadline null and watchdog never auto-folds Agent seats', () => {
+  const state = createTableState('AGENT_WATCHDOG', 5, 10, 1000, 30, true, false);
+  state.botEngine = 'agent';
+  addPlayerToTable(state, { id: 'bot_agent', name: '陈默', isBot: true });
+  const bot = state.players.find((p) => p.id === 'bot_agent')!;
+  bot.isAgent = true;
+  bot.agentStatus = 'thinking';
+  addPlayerToTable(state, { id: 'human_1', name: '真人玩家' });
+  const started = startNewHand(state, () => 0.5, 2_000_000, { stepAllIn: true });
+  assert.equal(started.ok, true);
+
+  state.currentTurnPlayerId = bot.id;
+  // Simulate the engine arming a deadline when advancing to the Agent's turn.
+  state.turnDeadline = 2_000_000 + 1000;
+  normalizeAgentTurnDeadline(state);
+  assert.equal(state.turnDeadline, null);
+
+  // Even if a deadline slipped through, the watchdog predicate refuses Agent seats.
+  state.turnDeadline = 2_000_000 - 1;
+  assert.equal(shouldTurnWatchdogAct(state, 2_000_000), false);
+  assert.equal(bot.folded, false);
+  assert.equal(shouldTurnWatchdogAct(state, 2_000_000), false);
+
+  // Human seats still time out normally.
+  state.currentTurnPlayerId = 'human_1';
+  state.turnDeadline = 2_000_000 - 1;
+  assert.equal(shouldTurnWatchdogAct(state, 2_000_000), true);
 });
