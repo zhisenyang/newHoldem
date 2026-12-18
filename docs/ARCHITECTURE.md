@@ -106,3 +106,36 @@ Rooms can be created with `botEngine: 'agent'` (room creation UI / `POST /api/ro
 - **Failure handling**: no GTO fallback. API errors, thinking timeout (`AGENT_MAX_THINK_MS`) or 3 unanswered reminders leave the hand paused on that Agent's turn with `agentStatus = 'error'` / `agentError`, shown as a red banner + Retry button. Any seated human can send `agent_retry`; the Agent reuses the same transcript and runtime config for another attempt.
 - **Debug mode** (`AGENT_DEBUG=true`, local/test only): `AgentDebugStore` keeps the latest 300 `AgentDecisionTrace` records per room, streams prompt/thinking/text/tool/action/usage events over `agent_debug_subscribe`, and appends completed traces to `DATA_DIR/agent-traces/<roomId>/<date>.jsonl`. The client `AgentDebugDrawer` shows per-Agent tabs, timelines, system prompt, trimmed LLM context, observation, thinking stream, tool calls and hole cards, with JSON export.
 - **Configuration**: `AGENT_BOT_PROVIDER`, `AGENT_BOT_MODEL`, `AGENT_BOT_THINKING`, optional `AGENT_BOT_API_KEY` (falls back to provider env keys), `AGENT_BOT_CONTEXT_HANDS`, `AGENT_BOT_SHOWDOWN_REACT`, `AGENT_MAX_THINK_MS`, `AGENT_DEBUG`. `/api/health` reports the resolved Agent config without the API key.
+
+---
+
+## 5. Tournament Mode
+
+Rooms can be created with `gameMode: 'tournament'` (room creation UI / `POST /api/rooms` / WS `create_room`), independent of the GTO/Agent bot engine choice.
+
+- **Preset**: 50,000 starting stack, 100/200 starting blinds, freezeout (no rebuy), first hand starts the tournament clock. The base level duration is configurable at room creation (default 25 min, 5–60 min); later levels scale proportionally (100%/100%/80%/80%/60%/60%/48%/40%).
+- **Blind structure** (`src/shared/tournament.ts`, the single place to edit the schedule):
+  | Level | Blinds | Duration |
+  |-------|--------|----------|
+  | 1 | 100 / 200 | 25 min |
+  | 2 | 200 / 400 | 25 min |
+  | 3 | 400 / 800 | 20 min |
+  | 4 | 1,000 / 2,000 | 20 min |
+  | 5 | 2,000 / 4,000 | 15 min |
+  | 6 | 4,000 / 8,000 | 15 min |
+  | 7 | 10,000 / 20,000 | 12 min |
+  | 8+ | 20,000/40,000 then double each level | 10 min |
+- **Clock & level advance**: `startNewHand` arms `tournamentLevelEndsAt`; the server schedules a per-room timer (`scheduleTournamentLevelIfNeeded`). When the level expires, `advanceTournamentLevel` updates the level and clock, applies new blinds immediately between hands or queues `pendingBlinds` for the next hand if a hand is in progress, logs the blind increase, and broadcasts state/rooms.
+- **UI**: TitleScreen shows the tournament preset/schedule and locks blinds/stack/rebuy; rooms list shows a 锦标赛 badge; table HUD shows level, current/queued blinds, blind-up countdown and next level; table settings modal displays the schedule read-only. Manual blind edits are rejected in tournament mode.
+
+
+---
+
+## 6. Squid Game Mode (`src/shared/squidGame.ts`)
+
+Squid Game is an optional room-level bounty layer configurable when creating a room or from the host's table settings (🦑 tab), usable alongside cash/tournament rooms and GTO/Agent bots.
+
+- **Config**: enable toggle, mode (`progressive` 多鱿鱼累进 / `classic` 经典 / `standup` 站立), bounty per squid, squid count preset (`n+1`, `n+3`, `2n`, custom), multiplier rule (`flat` / `linear` / `double` capped by maxMultiplier), split-pot rule, multi-squid per player, auto-restart, 7-2 bonus. Mid-round rule changes are snapshotted and queued (`pendingConfig`) unless explicitly resetting the round.
+- **Engine hooks** (`pokerEngine.ts`): `startNewHand` syncs/opens squid rounds (`syncSquidRoundOnHandStart`); `finalizeHandReplayAndStats` awards squids to main-pot winners (or all winners by split rule), handles 7-2 bonus, settles zero-sum chip transfers when a round ends (single zero, pool exhausted, leave, manual reset), stores settlement/award/bubble data on the hand replay record, and keeps `squidNetChange`; `removePlayerFromTable` / `rebindPlayerIdInTable` settle or migrate player positions.
+- **AI & UI**: GTO bots read `computeSquidPlayerContext` for bubble desperation/hunter pressure; `botChat` comments on squid events; `SeatNode` shows 🦑 squid/泡沫 badges; `PokerTable` shows the squid HUD pill (click to configure), showdown award/settlement/7-2 banners and sound effects; `SquidConfigFields` provides live settlement simulation; `BlindSettingsModal` includes the rules + persistent settlement ledger.
+- **Persistence**: completed squid settlements are recorded idempotently in SQLite `squid_settlements` alongside hand history in one transaction, and reloaded into the default room's ledger; client reconnects and room summaries expose squid enabled/mode/bounty/multiplier.

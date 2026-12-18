@@ -32,8 +32,10 @@ import type {
   LeaderboardEntry,
   PlayerAction,
   PlayerNudgeEvent,
+  RoomGameMode,
   RoomSummary,
   ServerWsMessage,
+  SquidGameConfig,
 } from "./shared/types";
 import type { BotChatConfigRequest } from "./components/TableChatPanel";
 import { type ChipActionKind, soundFx } from "./utils/soundFx";
@@ -403,7 +405,11 @@ export default function App() {
         } else if (msg.type === "table_state") {
           setTable(msg.state);
           setScreen("playing");
-          setErrorMsg(null);
+          setErrorMsg(
+            msg.state.squidGame
+              ? null
+              : "服务端进程版本过旧，请重启服务端（npm run dev）以启用鱿鱼模式与最新功能",
+          );
         } else if (msg.type === "chat_history") {
           setChatMessages(msg.messages);
         } else if (msg.type === "chat_message") {
@@ -910,14 +916,19 @@ export default function App() {
       allowRebuy?: boolean;
       botAutoReveal?: boolean;
       botEngine?: BotEngine;
+      gameMode?: RoomGameMode;
+      tournamentBaseMinutes?: number;
+      squidConfig?: Partial<SquidGameConfig>;
     }): Promise<RoomSummary | null> => {
       try {
+        const authToken = localStorage.getItem("velvet_holdem_auth_token");
         const res = await fetch(getApiUrl("/api/rooms"), {
           method: "POST",
           headers: {
             "Content-Type": "application/json",
             "X-Player-Id": playerId,
             "X-Seat-Secret": seatSecret,
+            ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
           },
           body: JSON.stringify(params),
         });
@@ -948,6 +959,7 @@ export default function App() {
   const handleDeleteRoom = useCallback(
     async (roomId: string) => {
       try {
+        const authToken = localStorage.getItem("velvet_holdem_auth_token");
         const res = await fetch(
           getApiUrl(`/api/rooms/${encodeURIComponent(roomId)}`),
           {
@@ -955,6 +967,7 @@ export default function App() {
             headers: {
               "X-Player-Id": playerId,
               "X-Seat-Secret": seatSecret,
+              ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
             },
           },
         );
@@ -1332,6 +1345,13 @@ export default function App() {
                 smallBlind: params.smallBlind,
                 bigBlind: params.bigBlind,
                 manualBlindTarget: params.manualBlindTarget,
+              })
+            }
+            onUpdateSquidSettings={(config, resetCurrentRound) =>
+              sendWs({
+                type: "update_squid_settings",
+                config,
+                resetCurrentRound,
               })
             }
             onToggleBotAutoReveal={(enabled) =>

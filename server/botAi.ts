@@ -1,5 +1,6 @@
 import { evaluateBestHand } from '../src/shared/handEvaluator';
 import { getAvailableActions } from '../src/shared/pokerEngine';
+import { computeSquidPlayerContext, type SquidPlayerContext } from '../src/shared/squidGame';
 import type { Card, PlayerAction, TableState } from '../src/shared/types';
 import {
   analyzeBoardTexture,
@@ -513,6 +514,7 @@ export function computePreflopOpenSizeBB(params: {
   limpersCount: number;
   effectiveStackBB: number;
   targetArchetype?: string;
+  squidCtx?: SquidPlayerContext;
 }): number {
   const {
     position,
@@ -520,18 +522,23 @@ export function computePreflopOpenSizeBB(params: {
     limpersCount,
     effectiveStackBB,
     targetArchetype,
+    squidCtx,
   } = params;
   const isOop = position === 'SB' || position === 'BB';
+  const squidPressure = squidCtx?.isActiveRound
+    ? Math.max(squidCtx.desperation, squidCtx.hunterDrive)
+    : 0;
 
   if (limpersCount > 0) {
     let isoBB = (isOop ? 3.5 : 3.0) + limpersCount * 1.0;
+    if (squidPressure >= 0.25) isoBB += 0.5;
     if (effectiveStackBB >= 140) isoBB += 0.5;
     return Math.min(8.0, isoBB);
   }
 
   let baseBB: number;
   if (inHandCount <= 2) {
-    baseBB = 2.5;
+    baseBB = 2.5 + (squidPressure > 0.2 ? 0.5 : 0);
   } else if (inHandCount <= 5) {
     baseBB = isOop ? 3.0 : 2.5;
   } else {
@@ -545,6 +552,9 @@ export function computePreflopOpenSizeBB(params: {
 
   if (effectiveStackBB >= 140 || targetArchetype === 'calling_station') {
     baseBB += 0.5;
+  }
+  if (squidCtx?.isActiveRound) {
+    baseBB += 0.5 + Math.round(squidPressure * 2) * 0.5;
   }
 
   return Math.max(2.2, Math.min(6.0, baseBB));
@@ -564,6 +574,7 @@ export function computePreflopSqueezeOrThreeBetTarget(params: {
   botCurrentBet?: number;
   minRaiseTo: number;
   maxRaiseTo: number;
+  squidCtx?: SquidPlayerContext;
 }): { target: number; isCommitShove: boolean } {
   const {
     currentBet,
@@ -576,9 +587,13 @@ export function computePreflopSqueezeOrThreeBetTarget(params: {
     botCurrentBet = 0,
     minRaiseTo,
     maxRaiseTo,
+    squidCtx,
   } = params;
   const isOop = position === 'SB' || position === 'BB';
   const botTotalStack = botChips + botCurrentBet;
+  const squidPressure = squidCtx?.isActiveRound
+    ? Math.max(squidCtx.desperation, squidCtx.hunterDrive)
+    : 0;
 
   let rawTarget: number;
   if (callersCount >= 0.5) {
@@ -588,6 +603,10 @@ export function computePreflopSqueezeOrThreeBetTarget(params: {
     rawTarget = isOop
       ? Math.max(currentBet * 3.8, bigBlind * 9.5)
       : Math.max(currentBet * 3.0, bigBlind * 7.5);
+  }
+
+  if (squidPressure > 0) {
+    rawTarget += currentBet * 0.45 * squidPressure;
   }
 
   const target = Math.min(maxRaiseTo, Math.max(minRaiseTo, rawTarget));
@@ -733,6 +752,23 @@ export function chooseBotAction(
   if (!bot) return available.canCheck ? { type: 'check' } : { type: 'fold' };
 
   const personality = getBotPersonality(bot.name || bot.id);
+  const squidCtx = computeSquidPlayerContext(state, bot.id);
+  const effectiveAggression =
+    personality.aggression +
+    (squidCtx.isActiveRound
+      ? squidCtx.desperation * 0.14 + squidCtx.hunterDrive * 0.09
+      : 0);
+  const effectiveBluffRate = Math.max(
+    0.02,
+    personality.bluffRate +
+      (squidCtx.isActiveRound
+        ? squidCtx.desperation * 0.12 +
+          squidCtx.hunterDrive * 0.06 -
+          (squidCtx.playerSquids > 0 && squidCtx.hasDesperateOpponentInHand
+            ? 0.05
+            : 0)
+        : 0)
+  );
   const primaryOpponentId = findPrimaryOpponentId(state, botId);
   const exploit: ExploitPlan = profiler
     ? profiler.buildExploitPlan(primaryOpponentId)
@@ -799,7 +835,7 @@ export function chooseBotAction(
     const limpersCount = facingRaises === 0 ? deadLimpersCount : 0;
 
     if (raiseFreq > 0 || (facingRaises === 0 && personality.looseness > 0.04)) {
-      raiseFreq = Math.max(0, Math.min(1, raiseFreq + personality.aggression * (0.35 + dev)));
+      raiseFreq = Math.max(0, Math.min(1, raiseFreq + effectiveAggression * (0.35 + dev)));
     }
 
     const plannedSqueeze =
@@ -815,6 +851,7 @@ export function chooseBotAction(
             botCurrentBet: bot.currentBet,
             minRaiseTo: available.minRaiseTo,
             maxRaiseTo: available.maxRaiseTo,
+            squidCtx,
           })
         : null;
 
@@ -862,7 +899,7 @@ export function chooseBotAction(
                 raiseFreq +
                   0.14 +
                   0.06 * Math.min(2, callersCount) +
-                  personality.bluffRate * 0.5 +
+                  effectiveBluffRate * 0.5 +
                   exploit.threeBetBluffDelta
               )
             );
@@ -890,6 +927,40 @@ export function chooseBotAction(
       }
     }
 
+    // Squid Game preflop ICM / bounty pressure overlay
+    if (squidCtx.isActiveRound) {
+      if (squidCtx.desperation > 0) {
+        if (facingRaises === 0 && preStrength >= 0.24) {
+          raiseFreq = Math.min(1, raiseFreq + 0.12 + 0.26 * squidCtx.desperation);
+        } else if (facingRaises === 1 && preStrength >= 0.34) {
+          raiseFreq = Math.min(1, raiseFreq + 0.1 + 0.22 * squidCtx.desperation);
+        }
+        if (facingRaises >= 1 && preStrength >= 0.26) {
+          callFreq = Math.min(
+            1 - raiseFreq,
+            callFreq + 0.08 + 0.14 * squidCtx.desperation
+          );
+        }
+      } else if (
+        squidCtx.hunterDrive > 0 &&
+        facingRaises <= 1 &&
+        preStrength >= 0.36
+      ) {
+        raiseFreq = Math.min(1, raiseFreq + 0.06 + 0.14 * squidCtx.hunterDrive);
+      }
+      if (
+        squidCtx.playerSquids > 0 &&
+        squidCtx.hasDesperateOpponentInHand &&
+        facingRaises >= 1
+      ) {
+        if (preStrength >= 0.72) {
+          raiseFreq = Math.min(1, raiseFreq + 0.14);
+        } else if (preStrength < 0.38) {
+          raiseFreq = Math.max(0, raiseFreq - 0.08);
+        }
+      }
+    }
+
     if (callFreq > 0 || personality.looseness > 0.05) {
       callFreq = Math.max(
         0,
@@ -903,7 +974,14 @@ export function chooseBotAction(
     }
 
     if (available.canRaise && r < raiseFreq) {
+      const bubbleShortJam =
+        squidCtx.isActiveRound &&
+        squidCtx.desperation >= 0.6 &&
+        effectiveStackBB <= 22 &&
+        facingRaises === 0 &&
+        preStrength >= 0.48;
       if (
+        bubbleShortJam ||
         effectiveStackBB <= 15 ||
         facingRaises >= 3 ||
         facingBetBB >= effectiveStackBB * 0.45
@@ -917,6 +995,7 @@ export function chooseBotAction(
           limpersCount,
           effectiveStackBB,
           targetArchetype: exploit.targetArchetype,
+          squidCtx,
         });
         return { type: 'raise', amount: snapBet(openBB * state.bigBlind) };
       }
@@ -1022,8 +1101,8 @@ export function chooseBotAction(
         effectiveEquity >= 0.58
           ? Math.min(0.96, 0.88 + advBoost + (exploit.targetArchetype === 'calling_station' ? 0.06 : 0))
           : drawBonus >= 0.06
-            ? Math.min(0.92, (0.76 + advBoost + personality.aggression * 0.4) * Math.min(1.25, exploit.bluffFreqMult))
-            : Math.min(0.9, (0.56 + advBoost + personality.aggression) * exploit.bluffFreqMult);
+            ? Math.min(0.92, (0.76 + advBoost + effectiveAggression * 0.4) * Math.min(1.25, exploit.bluffFreqMult))
+            : Math.min(0.9, (0.56 + advBoost + effectiveAggression) * exploit.bluffFreqMult);
       if (r < rangeBetFreq) {
         const cbetSize =
           effectiveEquity >= 0.65
@@ -1102,7 +1181,7 @@ export function chooseBotAction(
         const gtoBluffAlpha = computeOptimalBluffRatio(bluffSize * state.pot, state.pot);
         const bluffChance = Math.min(
           0.52,
-          gtoBluffAlpha * blockers.bluffScore * (1 + personality.aggression) * exploit.bluffFreqMult
+          gtoBluffAlpha * blockers.bluffScore * (1 + effectiveAggression) * exploit.bluffFreqMult
         );
         if (r < bluffChance) {
           return { type: 'raise', amount: pickPotSizedBet(bluffSize) };
@@ -1113,7 +1192,7 @@ export function chooseBotAction(
 
     const valueThreshold = Math.max(
       0.52,
-      (activeOpponents === 1 ? 0.62 : 0.68) - personality.aggression * 0.35 + exploit.valueThresholdDelta
+      (activeOpponents === 1 ? 0.62 : 0.68) - effectiveAggression * 0.35 + exploit.valueThresholdDelta
     );
     if (effectiveEquity >= valueThreshold) {
       // Trap/slowplay monsters more often against maniacs who will barrel off into us
@@ -1143,7 +1222,7 @@ export function chooseBotAction(
         0.92,
         ((drawBonus >= 0.16 ? 0.72 : 0.48) +
           (inPosition ? 0.08 : 0) +
-          personality.aggression * 0.5) *
+          effectiveAggression * 0.5) *
           Math.max(0.55, exploit.bluffFreqMult)
       );
       if (r < semiBluffFreq) {
@@ -1156,7 +1235,7 @@ export function chooseBotAction(
       inPosition &&
       effectiveEquity <= 0.32 &&
       blockers.bluffScore >= 0.45 &&
-      r < Math.min(0.45, personality.bluffRate * 0.85 * exploit.bluffFreqMult)
+      r < Math.min(0.45, effectiveBluffRate * 0.85 * exploit.bluffFreqMult)
     ) {
       return { type: 'raise', amount: pickPotSizedBet(0.45) };
     }
@@ -1164,20 +1243,25 @@ export function chooseBotAction(
     return { type: 'check' };
   }
 
-  const potOdds = callAmt / Math.max(1, state.pot + callAmt);
+  const streetDiscount =
+    state.phase === 'flop' ? 0.35 : state.phase === 'turn' ? 0.55 : 0.8;
+  const squidPotBonus = squidCtx.isActiveRound
+    ? Math.min(state.pot * 0.85, squidCtx.impliedBountyChips * streetDiscount)
+    : 0;
+  const potOdds = callAmt / Math.max(1, state.pot + callAmt + squidPotBonus);
   const mdf = computeMdf(potBeforeBet, callAmt);
   const stackCommitment = callAmt / Math.max(1, bot.chips + callAmt);
   const raiseCapReached = streetRaises >= 3 && effectiveEquity < 0.9;
 
   const raiseThreshold =
     (state.phase === 'river' ? 0.84 : 0.78) -
-    personality.aggression * 0.3 +
+    effectiveAggression * 0.3 +
     exploit.valueThresholdDelta * 0.6;
   if (available.canRaise && !raiseCapReached && effectiveEquity >= raiseThreshold) {
     if (effectiveEquity >= 0.9 && (stackCommitment >= 0.45 || spr <= 1.8)) {
       return { type: 'raise', amount: available.maxRaiseTo };
     }
-    const raiseFreq = effectiveEquity >= 0.88 ? 0.92 : 0.62 + personality.aggression;
+    const raiseFreq = effectiveEquity >= 0.88 ? 0.92 : 0.62 + effectiveAggression;
     if (r < raiseFreq) {
       const mult =
         (state.phase === 'river' ? 0.75 : texture.wetness >= 0.45 ? 0.75 : 0.58) *
@@ -1201,7 +1285,7 @@ export function chooseBotAction(
     stackCommitment < 0.45 &&
     ((drawBonus >= 0.16 &&
       r <
-        (0.24 + personality.bluffRate * 0.6 + (blockers.hasNutFlushBlocker ? 0.12 : 0)) *
+        (0.24 + effectiveBluffRate * 0.6 + (blockers.hasNutFlushBlocker ? 0.12 : 0)) *
           Math.max(0.45, exploit.bluffFreqMult)) ||
       (cbetCounterTrigger && r < exploit.floatCheckRaiseBonus))
   ) {
@@ -1215,6 +1299,15 @@ export function chooseBotAction(
       ? 0.035
       : 0;
   const multiwayExtra = activeOpponents > 1 ? Math.min(0.07, (activeOpponents - 1) * 0.035) : 0;
+  const squidSafeCatchCredit =
+    squidCtx.isActiveRound &&
+    squidCtx.playerSquids > 0 &&
+    squidCtx.hasDesperateOpponentInHand
+      ? 0.05
+      : 0;
+  const squidDesperationCredit = squidCtx.isActiveRound
+    ? squidCtx.desperation * 0.04
+    : 0;
 
   const requiredEquity = Math.max(
     0.1,
@@ -1227,6 +1320,8 @@ export function chooseBotAction(
         exploit.callRequiredEquityDelta -
         impliedOddsCredit -
         blockerCallCredit -
+        squidSafeCatchCredit -
+        squidDesperationCredit -
         personality.looseness * 0.55 -
         (inPosition ? 0.015 : 0)
     )

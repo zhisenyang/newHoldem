@@ -482,3 +482,74 @@ test('Agent turn keeps turnDeadline null and watchdog never auto-folds Agent sea
   state.turnDeadline = 2_000_000 - 1;
   assert.equal(shouldTurnWatchdogAct(state, 2_000_000), true);
 });
+
+
+test('SQLite squid_settlements persists transactionally, enforces uniqueness idempotently, and survives reload (T-06)', () => {
+  const db = new HoldemDatabase({ dbPath: ':memory:' });
+  try {
+    const settlement = {
+      roundNumber: 1,
+      handNumber: 5,
+      timestamp: 1_750_000_000_500,
+      configVersion: 2,
+      triggerReason: 'single_zero' as const,
+      bountyPerSquid: 100,
+      mode: 'progressive' as const,
+      multiplierRule: 'double' as const,
+      totalTransferred: 300,
+      loserIds: ['p3'],
+      details: [
+        { playerId: 'p1', playerName: 'A', squids: 2, weightedUnits: 3, netChange: 300, isLoser: false },
+        { playerId: 'p3', playerName: 'C', squids: 0, weightedUnits: 0, netChange: -300, isLoser: true },
+      ],
+      transfers: [
+        {
+          fromPlayerId: 'p3',
+          fromPlayerName: 'C',
+          toPlayerId: 'p1',
+          toPlayerName: 'A',
+          kind: 'squid' as const,
+          rawAmount: 300,
+          cappedAmount: 300,
+          roundingDelta: 0,
+          finalAmount: 300,
+          receiverSquids: 2,
+          receiverWeightedUnits: 3,
+        },
+      ],
+      zeroSumVerified: true,
+    };
+
+    const firstInsert = db.recordSquidSettlement('SQUID_DB', settlement);
+    const dupInsert = db.recordSquidSettlement('SQUID_DB', settlement);
+    assert.equal(firstInsert, true);
+    assert.equal(dupInsert, false, 'Duplicate settlement row must be ignored idempotently');
+
+    const loaded = db.getRoomSquidSettlements('SQUID_DB', 10);
+    assert.equal(loaded.length, 1);
+    assert.equal(loaded[0].roundNumber, 1);
+    assert.equal(loaded[0].totalTransferred, 300);
+    assert.equal(loaded[0].zeroSumVerified, true);
+    assert.equal(loaded[0].transfers.length, 1);
+    assert.equal(loaded[0].configVersion, 2);
+
+    const manualSettlement = {
+      ...settlement,
+      roundNumber: 2,
+      handNumber: 9,
+      timestamp: 1_750_000_009_000,
+      triggerReason: 'manual_settle' as const,
+      totalTransferred: 0,
+      loserIds: [] as string[],
+      transfers: [],
+    };
+    assert.equal(db.recordSquidSettlement('SQUID_DB', manualSettlement), true);
+    assert.equal(db.recordSquidSettlement('SQUID_DB', manualSettlement), false);
+    const loadedWithManual = db.getRoomSquidSettlements('SQUID_DB', 10);
+    assert.equal(loadedWithManual.length, 2);
+    assert.equal(loadedWithManual[0].triggerReason, 'manual_settle');
+    assert.equal(loadedWithManual[0].handNumber, 9);
+  } finally {
+    db.close();
+  }
+});

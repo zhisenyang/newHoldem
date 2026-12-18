@@ -38,6 +38,12 @@ interface SeatNodeProps {
   compact?: boolean;
   canRemoveBot?: boolean;
   syncedProfile?: ResolvedPlayerAvatarProfile | null;
+  squidEnabled?: boolean;
+  squidInRound?: boolean;
+  squidCount?: number;
+  squidWeightedUnits?: number;
+  squidIsBubble?: boolean;
+  squidJustAwarded?: boolean;
   onRemoveBot?: (botId: string) => void;
   onNudgePlayer?: (playerId: string) => void;
   onInspectPlayer?: (playerId: string) => void;
@@ -68,6 +74,12 @@ export function SeatNode({
   compact = false,
   canRemoveBot = false,
   syncedProfile = null,
+  squidEnabled = false,
+  squidInRound = true,
+  squidCount = 0,
+  squidWeightedUnits = 0,
+  squidIsBubble = false,
+  squidJustAwarded = false,
   onRemoveBot,
   onNudgePlayer,
   onInspectPlayer,
@@ -252,8 +264,50 @@ export function SeatNode({
               </div>
             ))}
 
-          {(isDealer || isSmallBlind || isBigBlind || showNonBlindPosition) && (
+          {(isDealer || isSmallBlind || isBigBlind || showNonBlindPosition || squidEnabled) && (
             <div className="absolute -top-2.5 right-2.5 z-20 flex items-center gap-1">
+              {squidEnabled &&
+                (!squidInRound ? (
+                  <span
+                    data-testid={`badge-squid-${player.id}`}
+                    title="本轮鱿鱼进行中，当前为中途入座，下一轮自动参与"
+                    className="inline-flex h-5 items-center gap-1 rounded-full border border-white/[0.14] bg-[#121619]/90 px-2 font-mono-num text-[10px] font-medium text-[#8B9691] shadow-[0_2px_6px_rgba(0,0,0,0.55)]"
+                  >
+                    <span>🦑</span>
+                    <span>下轮入局</span>
+                  </span>
+                ) : (
+                  <span
+                    data-testid={`badge-squid-${player.id}`}
+                    title={
+                      squidCount > 0
+                        ? `已获 ${squidCount} 只鱿鱼（结算折算 ${squidWeightedUnits} 倍单价）`
+                        : squidIsBubble
+                          ? '尚未上岸（鱿鱼泡沫期高危！）'
+                          : '尚未上岸（0 只鱿鱼）'
+                    }
+                    className={`inline-flex h-5 items-center gap-1 rounded-full border px-2 font-mono-num text-[10px] font-semibold shadow-[0_2px_6px_rgba(0,0,0,0.55)] ${
+                      squidCount > 0
+                        ? squidJustAwarded
+                          ? 'border-[#F0C86E] bg-[#2B210B]/95 text-[#FFEBA8] animate-chip-impact motion-reduce:animate-none'
+                          : 'border-[#D4A853]/75 bg-[#1B160C]/95 text-[#F2DFAA]'
+                        : squidIsBubble
+                          ? 'border-[#EF4444]/65 bg-[#2A1012]/95 text-[#FCA5A5]'
+                          : 'border-white/[0.16] bg-[#121619]/95 text-[#9AA6A0]'
+                    }`}
+                  >
+                    <span>{squidIsBubble && squidCount === 0 ? '⚠' : '🦑'}</span>
+                    <span>
+                      {squidCount > 0
+                        ? squidWeightedUnits > squidCount
+                          ? `×${squidCount} (${squidWeightedUnits}×)`
+                          : `×${squidCount}`
+                        : squidIsBubble
+                          ? '0 泡沫'
+                          : '0 未上岸'}
+                    </span>
+                  </span>
+                ))}
               {isDealer && (
                 <span
                   title="庄位 / 按钮位 (Dealer / Button)"
@@ -502,8 +556,50 @@ export function SeatNode({
           </div>
         )}
 
-        {(isDealer || isSmallBlind || isBigBlind || showNonBlindPosition) && (
+        {(isDealer || isSmallBlind || isBigBlind || showNonBlindPosition || squidEnabled) && (
           <div className="absolute -top-2.5 right-2 z-20 flex items-center gap-1">
+            {squidEnabled &&
+              (!squidInRound ? (
+                <span
+                  data-testid={`badge-squid-${player.id}`}
+                  title="本轮鱿鱼进行中，当前为中途入座，下一轮自动参与"
+                  className="inline-flex h-[19px] items-center gap-0.5 rounded-full border border-white/[0.14] bg-[#121619]/90 px-1.5 font-mono-num text-[9.5px] font-medium text-[#8B9691] shadow-[0_2px_6px_rgba(0,0,0,0.55)]"
+                >
+                  <span>🦑</span>
+                  <span>下轮</span>
+                </span>
+              ) : (
+                <span
+                  data-testid={`badge-squid-${player.id}`}
+                  title={
+                    squidCount > 0
+                      ? `已获 ${squidCount} 只鱿鱼（结算折算 ${squidWeightedUnits} 倍单价）`
+                      : squidIsBubble
+                        ? '尚未上岸（鱿鱼泡沫期高危！）'
+                        : '尚未上岸（0 只鱿鱼）'
+                  }
+                  className={`inline-flex h-[19px] items-center gap-0.5 rounded-full border px-1.5 font-mono-num text-[9.5px] font-semibold shadow-[0_2px_6px_rgba(0,0,0,0.55)] ${
+                    squidCount > 0
+                      ? squidJustAwarded
+                        ? 'border-[#F0C86E] bg-[#2B210B]/95 text-[#FFEBA8] animate-chip-impact motion-reduce:animate-none'
+                        : 'border-[#D4A853]/75 bg-[#1B160C]/95 text-[#F2DFAA]'
+                      : squidIsBubble
+                        ? 'border-[#EF4444]/65 bg-[#2A1012]/95 text-[#FCA5A5]'
+                        : 'border-white/[0.16] bg-[#121619]/95 text-[#9AA6A0]'
+                  }`}
+                >
+                  <span>{squidIsBubble && squidCount === 0 ? '⚠' : '🦑'}</span>
+                  <span>
+                    {squidCount > 0
+                      ? squidWeightedUnits > squidCount
+                        ? `×${squidCount}·${squidWeightedUnits}×`
+                        : `×${squidCount}`
+                      : squidIsBubble
+                        ? '0泡沫'
+                        : '0'}
+                  </span>
+                </span>
+              ))}
             {isDealer && (
               <span
                 title="庄位 / 按钮位 (Dealer / Button)"

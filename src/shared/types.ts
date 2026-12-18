@@ -64,6 +64,7 @@ export interface AvailableActions {
 }
 
 export type BotEngine = 'gto' | 'agent';
+export type RoomGameMode = 'cash' | 'tournament';
 export type AgentStatus = 'idle' | 'thinking' | 'error';
 
 export interface TablePlayer {
@@ -139,10 +140,110 @@ export interface HandReplayPlayerSnapshot {
   seatIndex: number;
   chipsAfter: number;
   netChange: number;
+  squidNetChange?: number;
   folded: boolean;
   allIn: boolean;
   revealed: boolean;
   holeCards: Card[] | null;
+}
+
+export type SquidGameMode = 'progressive' | 'classic' | 'standup';
+export type SquidMultiplierRule = 'flat' | 'linear' | 'double';
+export type SquidCountPreset = 'n_plus_1' | 'n_plus_3' | 'double_n' | 'custom';
+export type SquidSplitPotRule = 'main_winner' | 'all_winners' | 'none';
+
+export interface SquidGameConfig {
+  enabled: boolean;
+  mode: SquidGameMode;
+  bountyPerSquid: number;
+  squidCountPreset: SquidCountPreset;
+  customSquidCount: number;
+  multiplierRule: SquidMultiplierRule;
+  maxMultiplier: number;
+  endOnSingleZero: boolean;
+  autoRestartRound: boolean;
+  splitPotRule: SquidSplitPotRule;
+  allowMultiplePerPlayer: boolean;
+  sevenTwoBonus: number;
+}
+
+export interface SquidPlayerPayoutDetail {
+  playerId: string;
+  playerName: string;
+  squids: number;
+  weightedUnits: number;
+  netChange: number;
+  isLoser: boolean;
+  cappedByStack?: boolean;
+}
+
+export interface SquidTransferItem {
+  fromPlayerId: string;
+  fromPlayerName: string;
+  toPlayerId: string;
+  toPlayerName: string;
+  kind: 'squid' | 'seven_two' | 'leave_forfeit';
+  rawAmount: number;
+  cappedAmount: number;
+  roundingDelta: number;
+  finalAmount: number;
+  receiverSquids: number;
+  receiverWeightedUnits: number;
+}
+
+export interface SquidSettlementRecord {
+  roundNumber: number;
+  handNumber: number;
+  timestamp: number;
+  configVersion: number;
+  triggerReason: 'single_zero' | 'pool_exhausted' | 'manual_settle' | 'player_leave';
+  bountyPerSquid: number;
+  mode: SquidGameMode;
+  multiplierRule: SquidMultiplierRule;
+  totalTransferred: number;
+  loserIds: string[];
+  details: SquidPlayerPayoutDetail[];
+  transfers: SquidTransferItem[];
+  zeroSumVerified: boolean;
+}
+
+export interface SquidSevenTwoAward {
+  handNumber: number;
+  playerId: string;
+  playerName: string;
+  totalBonus: number;
+}
+
+export interface SquidBubbleContext {
+  isBubble: boolean;
+  zeroSquidCount: number;
+  remainingSquids: number;
+  bountyPerSquid: number;
+  expectedSquidEvChips: number;
+}
+
+export interface SquidGameState {
+  config: SquidGameConfig;
+  configVersion: number;
+  handConfigSnapshot: SquidGameConfig | null;
+  pendingConfig: SquidGameConfig | null;
+  pendingResetRound: boolean;
+  roundNumber: number;
+  totalSquidsInRound: number;
+  remainingSquids: number;
+  playerSquids: Record<string, number>;
+  activeParticipantIds: string[];
+  /** Participant count when the current round opened (or was re-rostered before any award).
+   * The single-zero settlement trigger keys off this so a round started 3-handed keeps
+   * settling on single-zero even after mid-round attrition drops it to 2 players. */
+  roundStartParticipantCount: number;
+  lastAwardedPlayerIds: string[];
+  lastAwardedHandNumber: number;
+  lastProcessedHandNumber: number;
+  settledRoundNumbers: number[];
+  lastSevenTwoWinner: SquidSevenTwoAward | null;
+  lastSettlement: SquidSettlementRecord | null;
+  settlementHistory: SquidSettlementRecord[];
 }
 
 export interface HandReplayRecord {
@@ -159,6 +260,9 @@ export interface HandReplayRecord {
   players: HandReplayPlayerSnapshot[];
   actions: HandReplayAction[];
   potTimeline: PotTimelinePoint[];
+  squidAwardedPlayerIds?: string[];
+  squidSettlement?: SquidSettlementRecord | null;
+  squidBubbleContext?: SquidBubbleContext | null;
 }
 
 export type DecisionVerdict = 'optimal' | 'acceptable' | 'inaccuracy' | 'mistake';
@@ -332,6 +436,11 @@ export interface TableState {
   roomId: string;
   hostId: string | null;
   botEngine?: BotEngine;
+  gameMode?: RoomGameMode;
+  tournamentLevel?: number;
+  tournamentLevelStartedAt?: number | null;
+  tournamentLevelEndsAt?: number | null;
+  tournamentBaseDurationSec?: number;
   phase: StreetPhase;
   handNumber: number;
   smallBlind: number;
@@ -360,6 +469,7 @@ export interface TableState {
   deck: Card[];
   players: TablePlayer[];
   winners: WinnerInfo[];
+  mainPotWinnerIds?: string[];
   actionLog: string[];
   currentPotTimeline: PotTimelinePoint[];
   currentHandActions: HandReplayAction[];
@@ -367,6 +477,7 @@ export interface TableState {
   playerStats: Record<string, PlayerMatchStats>;
   currentHandVpipIds: string[];
   currentHandRecorded: boolean;
+  squidGame: SquidGameState;
 }
 
 export interface ClientPlayerView {
@@ -396,13 +507,20 @@ export interface ClientPlayerView {
   equippedAchievement?: EquippedAchievementPref;
   winStreak?: number;
   level?: number;
+  squids?: number;
+  squidWeightedUnits?: number;
 }
 
 export interface ClientTableView {
   roomId: string;
   hostId: string | null;
   botEngine?: BotEngine;
+  gameMode?: RoomGameMode;
   agentDebugEnabled?: boolean;
+  tournamentLevel?: number;
+  tournamentLevelStartedAt?: number | null;
+  tournamentLevelEndsAt?: number | null;
+  tournamentBaseDurationSec?: number;
   phase: StreetPhase;
   handNumber: number;
   smallBlind: number;
@@ -434,6 +552,7 @@ export interface ClientTableView {
   analytics: RoomAnalyticsView;
   myAvailableActions: AvailableActions | null;
   myHandEvaluation: HandEvaluation | null;
+  squidGame: SquidGameState;
 }
 
 export interface LeaderboardEntry {
@@ -461,6 +580,8 @@ export interface RoomSummary {
   tableName: string;
   playerCount: number;
   botEngine?: BotEngine;
+  gameMode?: RoomGameMode;
+  tournamentLevel?: number;
   phase: StreetPhase;
   smallBlind: number;
   bigBlind: number;
@@ -469,6 +590,10 @@ export interface RoomSummary {
   allowRebuy: boolean;
   botAutoReveal?: boolean;
   createdAt: number;
+  squidEnabled?: boolean;
+  squidMode?: SquidGameMode;
+  squidBounty?: number;
+  squidMultiplierRule?: SquidMultiplierRule;
 }
 
 export interface ChatMessage {
@@ -578,6 +703,9 @@ export type ClientWsMessage =
       allowRebuy?: boolean;
       botAutoReveal?: boolean;
       botEngine?: BotEngine;
+      gameMode?: RoomGameMode;
+      tournamentBaseMinutes?: number;
+      squidConfig?: Partial<SquidGameConfig>;
     }
   | { type: 'delete_room'; roomId: string }
   | { type: 'leave_room' }
@@ -596,6 +724,11 @@ export type ClientWsMessage =
       smallBlind?: number;
       bigBlind?: number;
       manualBlindTarget?: ManualBlindTarget | null;
+    }
+  | {
+      type: 'update_squid_settings';
+      config: Partial<SquidGameConfig>;
+      resetCurrentRound?: boolean;
     }
   | { type: 'send_chat'; text: string }
   | { type: 'agent_retry'; botId: string }

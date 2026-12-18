@@ -7,6 +7,7 @@ export interface RoomDeleteAuthSubject {
   hasAnyHumanPlayer: boolean;
   creatorId: string | null;
   creatorSecret: string | null;
+  creatorUid?: string | null;
   seatSecrets: ReadonlyMap<string, string>;
 }
 
@@ -43,9 +44,21 @@ export function authorizeRoomDeletion(
   requesterPlayerId: string | null | undefined,
   requesterSeatSecret: string | null | undefined,
   requireSecretCheck = true,
+  requesterUid: string | null | undefined = null,
 ): RoomDeleteAuthResult {
   const cleanRequesterId = requesterPlayerId?.trim() || null;
   const cleanRequesterSecret = requesterSeatSecret?.trim() || null;
+  const cleanRequesterUid = requesterUid?.trim() || null;
+
+  // Verified signed-in account that created the room can always manage it,
+  // even when its local playerId/secret changed on another device/tab.
+  if (
+    subject.creatorUid &&
+    cleanRequesterUid &&
+    subject.creatorUid === cleanRequesterUid
+  ) {
+    return { ok: true };
+  }
 
   if (subject.hasAnyHumanPlayer) {
     if (!subject.hostId || cleanRequesterId !== subject.hostId) {

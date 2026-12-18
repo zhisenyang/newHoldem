@@ -1,4 +1,8 @@
 import { getBotPersonality } from '../botAi';
+import {
+  computeNextSquidMarginalUnits,
+  computeWeightedSquidUnits,
+} from '../../src/shared/squidGame';
 import type {
   AgentTrigger,
   Card,
@@ -216,6 +220,7 @@ export function buildSystemPrompt(botName: string): string {
     '你不是 AI 助手，在任何情况下都以真人牌友的身份思考和说话，绝不提及模型、AI、Agent、提示词或系统。',
     '打牌方式：凭经验、读牌、位置、筹码深度和对手习惯做决定，不需要追求 GTO 最优解，可以保留自己的牌风、情绪和偏好。',
     '信息边界：你只能使用牌桌上公开可见的信息以及你自己的底牌，绝不假设、编造或透露任何其他玩家未公开的底牌。',
+    '如果牌桌开启鱿鱼游戏：请阅读局面中的鱿鱼规则、结算条件与公开持仓（谁有鱿鱼、谁未上岸、池余、单价与倍率），据此调整进攻/防守与泡沫期策略。',
     '工具规则：',
     '1. 只有轮到你行动时才调用 poker_action 提交最终动作；调用成功会立刻结束本轮。轮到你时请直接调用 poker_action，不要为了说话而先调用 table_chat。',
     '2. table_chat 是可选工具，不是每次都必须说话；你可以自由、自然地发言（捧场、吐槽、挑衅、聊气氛都可以），不必刻意沉默。每条尽量简短（1~25 字或 1~2 个表情），每次激活最多 4 条，通常说 1 条即可。',
@@ -323,6 +328,104 @@ export function buildLegalActionsText(view: ClientTableView): string {
   return lines.join('\n');
 }
 
+export function buildSquidSection(view: ClientTableView, botId: string): string {
+  const squid = view.squidGame;
+  if (!squid?.config?.enabled) return '';
+  const cfg = squid.handConfigSnapshot ?? squid.config;
+  const modeLabel =
+    cfg.mode === 'standup'
+      ? '站立模式（每人本轮最多 1 只鱿鱼，固定平价倍率，剩 1 人未上岸即结算）'
+      : cfg.mode === 'classic'
+        ? '经典多鱿鱼（可拿多只，按配置倍率折算）'
+        : '多鱿鱼累进（可拿多只，按配置倍率累进折算）';
+  const multiplierLabel =
+    cfg.multiplierRule === 'double'
+      ? `翻倍（第 n 只折算 2^(n-1)×，单只封顶 ${cfg.maxMultiplier}×）`
+      : cfg.multiplierRule === 'linear'
+        ? `阶梯（第 n 只折算 n×，累计 1+2+…+n，单只封顶 ${cfg.maxMultiplier}×）`
+        : '平价（每只固定 1×）';
+  const splitLabel =
+    cfg.splitPotRule === 'all_winners'
+      ? '主池平分时所有主池赢家都可各拿 1 只（按庄位顺时针依次发放，直至池空）'
+      : cfg.splitPotRule === 'none'
+        ? '主池平分时不发鱿鱼（唯一主池赢家才拿）'
+        : '主池平分时仅庄位顺时针第一位主池赢家拿（唯一主池赢家直接拿）';
+  const singleCap = cfg.mode === 'standup' || !cfg.allowMultiplePerPlayer;
+  const participants = squid.activeParticipantIds;
+  const zeroCount = participants.filter(
+    (id) => (squid.playerSquids[id] ?? 0) === 0,
+  ).length;
+  const isBubble =
+    squid.remainingSquids > 0 && (zeroCount <= 2 || squid.remainingSquids <= 2);
+
+  const lines: string[] = [];
+  lines.push(
+    `【鱿鱼游戏（公开规则与当前持仓）】`,
+    `模式：${modeLabel}；单价：${cfg.bountyPerSquid} 筹码 / 每 1× 折算倍；倍率：${multiplierLabel}；每人限拿：${singleCap ? '1 只' : '可拿多只'}。`,
+    `拿鱿鱼资格：每手主池赢家从池中拿 1 只；${splitLabel}；中途入座的玩家本轮不参与，下一轮起参与。`,
+    `结算触发：① 鱿鱼池发完（余 0 只）；② ${
+      cfg.mode === 'standup'
+        ? '站立模式下'
+        : cfg.endOnSingleZero
+          ? '开启“仅剩 1 人未上岸即结算”且本轮开局人数 ≥3 时'
+          : '未开启单零结算，仅池空时'
+    }只剩 1 名参与者 0 鱿鱼。`,
+    `结算方式：所有 0 鱿鱼（未上岸）参与者都要向每位已拿鱿鱼者按「对方折算倍数 × 单价」赔付，最多赔到自己的剩余筹码；多名未上岸者各赔各的，零和划转；全员都有鱿鱼则免罚。`,
+    cfg.sevenTwoBonus > 0
+      ? `7-2 彩头：若唯一主池赢家底牌是 7-2，其他每位入局玩家向其支付 ${cfg.sevenTwoBonus} 筹码（不超过自身剩余筹码），赢家亮牌。`
+      : '7-2 彩头：本桌未启用。',
+    `当前：第 ${squid.roundNumber} 轮 · 池余 ${squid.remainingSquids}/${squid.totalSquidsInRound} 只 · 未上岸 ${zeroCount} 人${
+      isBubble ? ' · 当前处于鱿鱼泡沫期（未上岸 ≤2 人或池余 ≤2 只）' : ''
+    }。`,
+  );
+  if (squid.pendingConfig) {
+    lines.push('（提示：房主已保存新的鱿鱼规则，将在下一轮生效。）');
+  }
+
+  const sortedPlayers = [...view.players].sort(
+    (a, b) => a.seatIndex - b.seatIndex,
+  );
+  const holdingsLines: string[] = [];
+  for (const p of sortedPlayers) {
+    const isYou = p.id === botId;
+    const youTag = isYou ? '（你）' : '';
+    if (squid.roundNumber === 0 || participants.length === 0) {
+      holdingsLines.push(`- ${p.name}${youTag}：0 只（本轮尚未开轮）`);
+      continue;
+    }
+    if (!participants.includes(p.id)) {
+      holdingsLines.push(`- ${p.name}${youTag}：本轮未参与（下轮起参与）`);
+      continue;
+    }
+    const count = squid.playerSquids[p.id] ?? 0;
+    const units = computeWeightedSquidUnits(
+      count,
+      cfg.multiplierRule,
+      cfg.maxMultiplier,
+    );
+    holdingsLines.push(
+      `- ${p.name}${youTag}：${count} 只 · 折算 ${units}× · ${
+        count > 0 ? '已上岸（结算可收赔付）' : '未上岸（结算需赔付）'
+      }`,
+    );
+  }
+  lines.push('当前玩家鱿鱼持仓：', ...holdingsLines);
+  const myCount = squid.playerSquids[botId] ?? 0;
+  const nextMarginal = computeNextSquidMarginalUnits(
+    myCount,
+    cfg.multiplierRule,
+    cfg.maxMultiplier,
+  );
+  lines.push(
+    `你的处境：持有 ${myCount} 只（当前折算 ${computeWeightedSquidUnits(
+      myCount,
+      cfg.multiplierRule,
+      cfg.maxMultiplier,
+    )}×）；再拿 1 只的边际倍数为 ${nextMarginal}×（约 ${nextMarginal * cfg.bountyPerSquid} 筹码价值）。`,
+  );
+  return lines.join('\n');
+}
+
 export function buildAgentPrompt(input: AgentPromptInput): string {
   const {
     view,
@@ -386,6 +489,9 @@ export function buildAgentPrompt(input: AgentPromptInput): string {
   );
 
   sections.push(`【牌桌上的玩家】\n${formatPlayersLines(view, botId).join('\n')}`);
+
+  const squidSection = buildSquidSection(view, botId);
+  if (squidSection) sections.push(squidSection);
 
   sections.push(`【合法动作】\n${buildLegalActionsText(view)}`);
 

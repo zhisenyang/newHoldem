@@ -71,7 +71,9 @@ export function selectRespondingBot(
  */
 export function buildBotChatMessages(params: {
   bot: TablePlayer;
-  table: Pick<TableState, 'phase' | 'pot' | 'bigBlind' | 'handNumber' | 'winners'>;
+  table: Pick<TableState, 'phase' | 'pot' | 'bigBlind' | 'handNumber' | 'winners'> & {
+    squidGame?: TableState['squidGame'];
+  };
   recentChat: ChatMessage[];
   trigger: BotChatTrigger;
 }): DeepSeekChatMessage[] {
@@ -107,8 +109,29 @@ export function buildBotChatMessages(params: {
       : `第 ${table.handNumber} 局刚摊牌结束，${winnersText} 收下了 ${trigger.pot} 底池。请顺手捧个场、调侃一句或发个表情。`;
   }
 
+  let squidLine = '';
+  const sq = table.squidGame;
+  if (sq?.config.enabled) {
+    const mySquids = sq.playerSquids[bot.id] ?? 0;
+    const zeroCount = sq.activeParticipantIds.filter(
+      (id) => (sq.playerSquids[id] ?? 0) === 0,
+    ).length;
+    if (sq.lastSettlement?.handNumber === table.handNumber) {
+      const payers = sq.lastSettlement.details
+        .filter((d) => d.isLoser)
+        .map((d) => d.playerName)
+        .join('、');
+      squidLine = payers
+        ? `鱿鱼局第 ${sq.lastSettlement.roundNumber} 轮刚结算：${payers} 买单赔付 ${sq.lastSettlement.totalTransferred}。`
+        : `鱿鱼局第 ${sq.lastSettlement.roundNumber} 轮全员上岸免罚！`;
+    } else if (sq.remainingSquids > 0) {
+      squidLine = `鱿鱼局第 ${sq.roundNumber} 轮进行中：你当前 ${mySquids} 只鱿鱼，池余 ${sq.remainingSquids} 只，还有 ${zeroCount} 人未上岸（单价 ${sq.config.bountyPerSquid}）。`;
+    }
+  }
+
   const userPrompt = [
     `当前牌桌：第 ${table.handNumber} 局 · ${phaseLabel} · 底池 ${table.pot}（大盲 ${table.bigBlind}）· 你的筹码 ${bot.chips}。`,
+    squidLine,
     recentLines ? `最近聊天：\n${recentLines}` : '',
     eventLine,
   ]

@@ -549,8 +549,19 @@ export function generateHandReview(params: GenerateHandReviewParams): HandReview
       const activeOpponents = Math.max(1, activeInHand.size - 1);
       const effStackNow = Math.max(bb, heroStackNow + actorContribBefore);
       const effStackBB = Number((effStackNow / bb).toFixed(1));
+      const squidBubble = record.squidBubbleContext;
+      const squidPotBonus =
+        squidBubble?.isBubble && toCallBefore > 0
+          ? Math.min(
+              potBefore * 0.55,
+              Math.max(0, squidBubble.expectedSquidEvChips ?? 0)
+            )
+          : 0;
       const potBaseForMdf = Math.max(1, potBefore - toCallBefore);
-      const potOdds = toCallBefore > 0 ? toCallBefore / Math.max(1, potBefore + toCallBefore) : 0;
+      const potOdds =
+        toCallBefore > 0
+          ? toCallBefore / Math.max(1, potBefore + toCallBefore + squidPotBonus)
+          : 0;
       const mdf = toCallBefore > 0 ? computeMdf(potBaseForMdf, toCallBefore) : 1;
       const spr = Number((Math.max(0, heroStackNow) / Math.max(bb, potBefore)).toFixed(2));
       const actualNorm = normalizeHeroAction(pt.actionType);
@@ -609,6 +620,16 @@ export function generateHandReview(params: GenerateHandReviewParams): HandReview
           verdict = 'inaccuracy';
         }
 
+        const squidBubbleStealAdjusted = Boolean(
+          squidBubble?.isBubble &&
+            actualNorm === 'raise' &&
+            verdict === 'mistake' &&
+            mix.fold < 0.92
+        );
+        if (squidBubbleStealAdjusted) {
+          verdict = 'acceptable';
+        }
+
         const recSizeBB =
           effStackBB <= 15
             ? effStackBB
@@ -630,7 +651,10 @@ export function generateHandReview(params: GenerateHandReviewParams): HandReview
         const facingContext =
           facingRaises === 0 ? '翻前未遭加注时（RFI）' : `面对 ${facingRaises} 次加注（${facingBetBB}BB）`;
 
-        if (verdict === 'optimal') {
+        if (squidBubbleStealAdjusted && squidBubble) {
+          analysis = `在 ${heroPositionLabel} 位持 ${canonicalHand} 主动加注施压；虽然纯现金局 GTO 弃牌率约 ${Math.round(mix.fold * 100)}%，但当前处于鱿鱼游戏泡沫期（剩 ${squidBubble.zeroSquidCount} 人未上岸 · 单价 ${squidBubble.bountyPerSquid}），额外抢鱿鱼隐含 EV 支撑了更宽的偷池频率。`;
+          suggestion = '鱿鱼泡沫期主动施压合理，但若遭强范围 3-Bet 反压制仍需果断控池或弃牌。';
+        } else if (verdict === 'optimal') {
           analysis = `在 ${heroPositionLabel} 位持 ${canonicalHand}（${facingContext}，有效筹码 ${effStackBB}BB），GTO 策略为加注 ${Math.round(mix.raise * 100)}% / ${toCallBefore === 0 ? '过牌' : '跟注'} ${Math.round(mix.call * 100)}% / 弃牌 ${Math.round(mix.fold * 100)}%。你的「${pt.actionLabel}」契合标准位置范围。`;
           suggestion = '翻前范围执行扎实，保持相同位置纪律即可。';
         } else if (actualNorm === 'call' && facingRaises === 0 && mix.raise >= 0.55) {
@@ -1065,7 +1089,14 @@ export function generateHandReview(params: GenerateHandReviewParams): HandReview
           ? `本局失利（${heroNet}），核心漏损集中在 ${mistakes.length} 处负期望节点`
           : `本局惜败（${heroNet}），决策过程符合赔率纪律，属正常牌局波动`;
 
-  const overallSummary = `你在 ${heroPositionLabel} 位持 ${canonicalHand ?? '底牌'}${heroFinalEval ? `（最终成牌：${heroFinalEval.categoryName}）` : ''}，全场共记录 ${allDecisions.length} 次关键表态：精准 ${optimalDecisions.length} 次、可接受 ${allDecisions.filter((d) => d.verdict === 'acceptable').length} 次、偏差 ${inaccuracies.length} 次、失误 ${mistakes.length} 次。`;
+  const squidSummaryNote = record.squidBubbleContext?.isBubble
+    ? ` 本手处于鱿鱼泡沫期（余 ${record.squidBubbleContext.remainingSquids} 只 · ${record.squidBubbleContext.zeroSquidCount} 人未上岸），复盘已纳入额外赏金赔率。`
+    : '';
+  const squidNetNote =
+    typeof heroSnap.squidNetChange === 'number' && heroSnap.squidNetChange !== 0
+      ? `（鱿鱼/彩头净变动 ${heroSnap.squidNetChange > 0 ? `+${heroSnap.squidNetChange}` : heroSnap.squidNetChange}）`
+      : '';
+  const overallSummary = `你在 ${heroPositionLabel} 位持 ${canonicalHand ?? '底牌'}${heroFinalEval ? `（最终成牌：${heroFinalEval.categoryName}）` : ''}，全场共记录 ${allDecisions.length} 次关键表态：精准 ${optimalDecisions.length} 次、可接受 ${allDecisions.filter((d) => d.verdict === 'acceptable').length} 次、偏差 ${inaccuracies.length} 次、失误 ${mistakes.length} 次。${squidNetNote}${squidSummaryNote}`;
 
   const sessionProfileContext = buildSessionProfileContext(
     record,

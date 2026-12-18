@@ -1,7 +1,7 @@
 import fs from 'fs';
 import path from 'path';
 import { DatabaseSync } from 'node:sqlite';
-import type { HandReplayRecord } from '../src/shared/types';
+import type { HandReplayRecord, SquidSettlementRecord } from '../src/shared/types';
 
 export function resolveDataDir(): string {
   const envDir = process.env.DATA_DIR?.trim();
@@ -23,6 +23,7 @@ export class HoldemDatabase {
   public readonly db: DatabaseSync;
   public readonly dbPath: string;
   private closed = false;
+  private txDepth = 0;
 
   constructor(options: HoldemDatabaseOptions = {}) {
     this.dbPath = options.dbPath ?? path.join(resolveDataDir(), 'velvet_holdem.sqlite');
@@ -108,6 +109,22 @@ export class HoldemDatabase {
 
       CREATE INDEX IF NOT EXISTS idx_hand_history_room
         ON hand_history(room_id, id DESC);
+
+      CREATE TABLE IF NOT EXISTS squid_settlements (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        room_id TEXT NOT NULL,
+        hand_number INTEGER NOT NULL,
+        round_number INTEGER NOT NULL,
+        settlement_type TEXT NOT NULL,
+        config_version INTEGER NOT NULL DEFAULT 1,
+        total_transferred INTEGER NOT NULL DEFAULT 0,
+        timestamp INTEGER NOT NULL,
+        payload_json TEXT NOT NULL,
+        UNIQUE(room_id, hand_number, round_number, settlement_type)
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_squid_settlements_room
+        ON squid_settlements(room_id, id DESC);
     `);
 
     // Safe idempotent schema migrations for profile tier/avatar/equipped badge & behavioral insight columns
@@ -225,15 +242,95 @@ export class HoldemDatabase {
     }
   }
 
+  public recordSquidSettlement(
+    roomId: string,
+    settlement: SquidSettlementRecord,
+    maxPerRoom: number = 100
+  ): boolean {
+    if (this.closed) return false;
+    try {
+      return this.runInTransaction(() => {
+        const info = this.db
+          .prepare(
+            `INSERT OR IGNORE INTO squid_settlements (
+              room_id, hand_number, round_number, settlement_type,
+              config_version, total_transferred, timestamp, payload_json
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+          )
+          .run(
+            roomId,
+            settlement.handNumber,
+            settlement.roundNumber,
+            settlement.triggerReason,
+            settlement.configVersion,
+            settlement.totalTransferred,
+            settlement.timestamp,
+            JSON.stringify(settlement)
+          );
+        const inserted = Number(info.changes ?? 0) > 0;
+        if (inserted) {
+          this.db
+            .prepare(
+              `DELETE FROM squid_settlements
+               WHERE room_id = ?
+                 AND id NOT IN (
+                   SELECT id FROM squid_settlements WHERE room_id = ? ORDER BY id DESC LIMIT ?
+                 )`
+            )
+            .run(roomId, roomId, Math.max(10, maxPerRoom));
+        }
+        return inserted;
+      });
+    } catch (err) {
+      console.error('[HoldemDatabase] Failed to record squid settlement:', err);
+      return false;
+    }
+  }
+
+  public getRoomSquidSettlements(
+    roomId: string,
+    limit: number = 20
+  ): SquidSettlementRecord[] {
+    if (this.closed) return [];
+    const safeLimit = Math.max(1, Math.min(100, Math.floor(limit)));
+    try {
+      const rows = this.db
+        .prepare(
+          'SELECT payload_json FROM squid_settlements WHERE room_id = ? ORDER BY id DESC LIMIT ?'
+        )
+        .all(roomId, safeLimit) as Array<{ payload_json?: string }>;
+      const list: SquidSettlementRecord[] = [];
+      for (const row of rows) {
+        if (!row.payload_json) continue;
+        try {
+          list.push(JSON.parse(row.payload_json) as SquidSettlementRecord);
+        } catch {
+          // Skip malformed settlement
+        }
+      }
+      return list;
+    } catch {
+      return [];
+    }
+  }
+
   public runInTransaction<T>(fn: () => T): T {
-    this.db.exec('BEGIN IMMEDIATE');
+    const isOuter = this.txDepth === 0;
+    const savepoint = `sp_${this.txDepth}`;
+    this.db.exec(isOuter ? 'BEGIN IMMEDIATE' : `SAVEPOINT ${savepoint}`);
+    this.txDepth += 1;
     try {
       const result = fn();
-      this.db.exec('COMMIT');
+      this.txDepth -= 1;
+      this.db.exec(isOuter ? 'COMMIT' : `RELEASE SAVEPOINT ${savepoint}`);
       return result;
     } catch (err) {
+      this.txDepth -= 1;
       try {
-        this.db.exec('ROLLBACK');
+        this.db.exec(isOuter ? 'ROLLBACK' : `ROLLBACK TO SAVEPOINT ${savepoint}`);
+        if (!isOuter) {
+          this.db.exec(`RELEASE SAVEPOINT ${savepoint}`);
+        }
       } catch {
         // Ignore rollback error if connection already closed
       }

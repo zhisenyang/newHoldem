@@ -117,3 +117,25 @@ test("authorizeRoomDeletion protects empty custom room bound to creator credenti
     true,
   );
 });
+
+
+test('authorizeRoomDeletion lets the verified creator account delete a room even with a new playerId/secret', () => {
+  const bound = makeSubject({
+    hostId: "other-human",
+    hasAnyHumanPlayer: true,
+    creatorId: "old-device-id",
+    creatorSecret: "old-secret",
+    creatorUid: "uid-creator",
+    seatSecrets: new Map([["other-human", "other-secret"]]),
+  });
+  assert.equal(
+    authorizeRoomDeletion(bound, "new-device-id", "new-secret", true, "uid-creator")
+      .ok,
+    true,
+  );
+  assert.equal(
+    authorizeRoomDeletion(bound, "new-device-id", "new-secret", true, "uid-guest")
+      .ok,
+    false,
+  );
+});

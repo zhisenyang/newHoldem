@@ -4,6 +4,18 @@ import type {
   EquippedAchievementPref,
 } from './achievements';
 import { evaluateBestHand } from './handEvaluator';
+import {
+  applySquidAfterHand,
+  computeWeightedSquidUnits,
+  createInitialSquidState,
+  handleSquidPlayerLeave,
+  handleSquidPlayerRebind,
+  syncSquidRoundOnHandStart,
+} from './squidGame';
+import {
+  DEFAULT_TOURNAMENT_BASE_DURATION_SEC,
+  getTournamentLevel,
+} from './tournament';
 import type {
   AvailableActions,
   Card,
@@ -16,7 +28,9 @@ import type {
   PlayerAction,
   PotTimelinePoint,
   Rank,
+  RoomGameMode,
   SidePotInfo,
+  SquidGameConfig,
   StreetPhase,
   Suit,
   TablePlayer,
@@ -74,6 +88,11 @@ export function createDeck(rng: () => number = Math.random): Card[] {
   return deck;
 }
 
+export interface TableStateOptions {
+  squidConfig?: Partial<SquidGameConfig>;
+  tournamentBaseDurationSec?: number;
+}
+
 export function createTableState(
   roomId: string,
   smallBlind: number = DEFAULT_SMALL_BLIND,
@@ -81,13 +100,28 @@ export function createTableState(
   startingChips: number = STARTING_CHIPS,
   turnTimeoutSec: number = DEFAULT_TURN_TIMEOUT_SEC,
   allowRebuy: boolean = true,
-  botAutoReveal: boolean = false
+  botAutoRevealOrSquidConfig: boolean | Partial<SquidGameConfig> = false,
+  gameMode: RoomGameMode = 'cash',
+  options: TableStateOptions = {}
 ): TableState {
   const safeStarting = Math.max(bigBlind * 5, Math.floor(startingChips || STARTING_CHIPS));
   const safeTurnTimeoutSec = sanitizeTurnTimeoutSec(turnTimeoutSec);
+  const legacySquidConfig =
+    typeof botAutoRevealOrSquidConfig === 'object' && botAutoRevealOrSquidConfig !== null
+      ? botAutoRevealOrSquidConfig
+      : undefined;
+  const botAutoReveal =
+    typeof botAutoRevealOrSquidConfig === 'boolean' ? botAutoRevealOrSquidConfig : false;
+  const squidConfig = options.squidConfig ?? legacySquidConfig;
   return {
     roomId,
     hostId: null,
+    gameMode,
+    tournamentLevel: 1,
+    tournamentLevelStartedAt: null,
+    tournamentLevelEndsAt: null,
+    tournamentBaseDurationSec:
+      options.tournamentBaseDurationSec ?? DEFAULT_TOURNAMENT_BASE_DURATION_SEC,
     phase: 'waiting',
     handNumber: 0,
     smallBlind,
@@ -116,6 +150,7 @@ export function createTableState(
     deck: [],
     players: [],
     winners: [],
+    mainPotWinnerIds: [],
     actionLog: [],
     currentPotTimeline: [],
     currentHandActions: [],
@@ -123,6 +158,7 @@ export function createTableState(
     playerStats: {},
     currentHandVpipIds: [],
     currentHandRecorded: false,
+    squidGame: createInitialSquidState(bigBlind, squidConfig),
   };
 }
 
@@ -397,6 +433,66 @@ export function updateTableBlindSettings(
   return { ok: true, queued: true };
 }
 
+export function advanceTournamentLevel(
+  state: TableState,
+  now: number = Date.now()
+): {
+  ok: boolean;
+  error?: string;
+  level?: number;
+  smallBlind?: number;
+  bigBlind?: number;
+  applied?: boolean;
+} {
+  if (state.gameMode !== 'tournament') {
+    return { ok: false, error: '当前牌桌不是锦标赛模式' };
+  }
+  const currentLevel = Math.max(1, state.tournamentLevel ?? 1);
+  const next = getTournamentLevel(
+    currentLevel + 1,
+    state.tournamentBaseDurationSec
+  );
+  const baseTime = state.tournamentLevelEndsAt ?? now;
+  state.tournamentLevel = next.level;
+  state.tournamentLevelStartedAt = baseTime;
+  state.tournamentLevelEndsAt = baseTime + next.durationSec * 1000;
+
+  const isBetweenHands = state.phase === 'waiting' || state.phase === 'showdown';
+  if (isBetweenHands) {
+    state.smallBlind = next.smallBlind;
+    state.bigBlind = next.bigBlind;
+    state.minRaise = next.bigBlind;
+    state.pendingBlinds = null;
+    pushLog(
+      state,
+      `第 ${next.level} 级升盲：盲注 ${next.smallBlind}/${next.bigBlind}`
+    );
+    return {
+      ok: true,
+      level: next.level,
+      smallBlind: next.smallBlind,
+      bigBlind: next.bigBlind,
+      applied: true,
+    };
+  }
+
+  state.pendingBlinds = {
+    smallBlind: next.smallBlind,
+    bigBlind: next.bigBlind,
+  };
+  pushLog(
+    state,
+    `第 ${next.level} 级升盲：下局盲注 ${next.smallBlind}/${next.bigBlind}`
+  );
+  return {
+    ok: true,
+    level: next.level,
+    smallBlind: next.smallBlind,
+    bigBlind: next.bigBlind,
+    applied: false,
+  };
+}
+
 export function addPlayerToTable(
   state: TableState,
   params: {
@@ -555,6 +651,7 @@ export function rebindPlayerIdInTable(
       if (hw.playerId === oldPlayerId) hw.playerId = newPlayerId;
     }
   }
+  handleSquidPlayerRebind(state, oldPlayerId, newPlayerId);
   return true;
 }
 
@@ -587,6 +684,7 @@ export function removePlayerFromTable(state: TableState, playerId: string): void
   }
 
   const removedName = removed.name;
+  handleSquidPlayerLeave(state, playerId, Date.now());
   state.players.splice(idx, 1);
   if (state.manualBlindTarget?.seatIndex === removed.seatIndex) {
     state.manualBlindTarget = null;
@@ -705,6 +803,18 @@ export function startNewHand(
   }
 
   state.handNumber += 1;
+  if (
+    state.gameMode === 'tournament' &&
+    state.tournamentLevelEndsAt == null
+  ) {
+    const level = getTournamentLevel(
+      state.tournamentLevel ?? 1,
+      state.tournamentBaseDurationSec
+    );
+    state.tournamentLevel = level.level;
+    state.tournamentLevelStartedAt = now;
+    state.tournamentLevelEndsAt = now + level.durationSec * 1000;
+  }
   state.phase = 'preflop';
   state.allInRunout = false;
   state.nextHandAt = null;
@@ -716,6 +826,7 @@ export function startNewHand(
   state.raiseLockedPlayerIds = [];
   state.communityCards = [];
   state.winners = [];
+  state.mainPotWinnerIds = [];
   state.currentPotTimeline = [];
   state.currentHandActions = [];
   state.currentHandVpipIds = [];
@@ -773,6 +884,7 @@ export function startNewHand(
   }
 
   pushLog(state, `--- 第 ${state.handNumber} 局开始 (盲注 ${state.smallBlind}/${state.bigBlind}) ---`);
+  syncSquidRoundOnHandStart(state);
 
   // Determine first actor preflop
   const firstCandidate =
@@ -1349,6 +1461,14 @@ function finalizeHandReplayAndStats(state: TableState, now: number): void {
     state.playerStats[p.id] = prev;
   }
 
+  const squidResult = applySquidAfterHand(state, now);
+  for (const [pid, delta] of Object.entries(squidResult.netDeltaByPlayerId)) {
+    if (delta !== 0 && state.playerStats[pid]) {
+      state.playerStats[pid].sessionNetChips =
+        (state.playerStats[pid].sessionNetChips ?? 0) + delta;
+    }
+  }
+
   if (state.botAutoReveal) {
     for (const p of state.players) {
       if (p.isBot && p.inHand && p.holeCards.length === 2) {
@@ -1374,6 +1494,7 @@ function finalizeHandReplayAndStats(state: TableState, now: number): void {
         const w = winnerMap.get(p.id);
         const netChange = w ? w.netChange : -p.totalContributed;
         const autoPublic = !wonByFoldOnly && !p.folded;
+        const squidNet = squidResult.netDeltaByPlayerId[p.id] ?? 0;
         return {
           id: p.id,
           name: p.name,
@@ -1381,6 +1502,7 @@ function finalizeHandReplayAndStats(state: TableState, now: number): void {
           seatIndex: p.seatIndex,
           chipsAfter: p.chips,
           netChange,
+          ...(squidNet !== 0 ? { squidNetChange: squidNet } : {}),
           folded: p.folded,
           allIn: p.allIn,
           revealed: Boolean(p.revealed || autoPublic),
@@ -1389,6 +1511,11 @@ function finalizeHandReplayAndStats(state: TableState, now: number): void {
       }),
     actions: [...state.currentHandActions],
     potTimeline: [...state.currentPotTimeline],
+    ...(squidResult.awardedPlayerIds.length > 0
+      ? { squidAwardedPlayerIds: squidResult.awardedPlayerIds }
+      : {}),
+    ...(squidResult.settlement ? { squidSettlement: squidResult.settlement } : {}),
+    ...(squidResult.bubbleContext ? { squidBubbleContext: squidResult.bubbleContext } : {}),
   };
 
   state.handHistory.push(record);
@@ -1457,6 +1584,7 @@ function resolveFoldWin(state: TableState, now: number = Date.now()): void {
       netChange,
     },
   ];
+  state.mainPotWinnerIds = [winner.id];
   pushLog(state, `${winner.name} 赢得底池 ${totalPot}（对手弃牌）`);
   finalizeHandReplayAndStats(state, now);
 }
@@ -1489,6 +1617,8 @@ function resolveShowdown(state: TableState, now: number = Date.now()): void {
   }
 
   let prevLevel = 0;
+  let mainPotCaptured = false;
+  state.mainPotWinnerIds = [];
   for (const level of levels) {
     let sliceAmount = 0;
     let deadInSlice = 0;
@@ -1583,6 +1713,10 @@ function resolveShowdown(state: TableState, now: number = Date.now()): void {
       if (remainder > 0) remainder--;
       payouts.set(w.id, (payouts.get(w.id) ?? 0) + baseShare + extra);
     }
+    if (!mainPotCaptured && orderedWinners.length > 0) {
+      state.mainPotWinnerIds = orderedWinners.map((w) => w.id);
+      mainPotCaptured = true;
+    }
   }
 
   const winners: WinnerInfo[] = [];
@@ -1666,6 +1800,8 @@ export function computeSidePots(state: TableState): SidePotInfo[] {
  * Produces a player-specific view where opponents' hole cards remain hidden until showdown/all-in runout/reveal.
  */
 export function sanitizeTableForPlayer(state: TableState, viewerId: string): ClientTableView {
+  const squidState =
+    state.squidGame ?? createInitialSquidState(state.bigBlind);
   const showAllContenders =
     (state.phase === 'showdown' || state.allInRunout) && countNonFoldedPlayers(state) >= 2;
 
@@ -1678,6 +1814,17 @@ export function sanitizeTableForPlayer(state: TableState, viewerId: string): Cli
       holeCards && holeCards.length === 2 && !p.folded
         ? evaluateBestHand([...holeCards, ...state.communityCards])
         : null;
+    const squidCount = squidState.config.enabled
+      ? (squidState.playerSquids[p.id] ?? 0)
+      : undefined;
+    const squidWeightedUnits =
+      squidCount !== undefined
+        ? computeWeightedSquidUnits(
+            squidCount,
+            squidState.config.multiplierRule,
+            squidState.config.maxMultiplier
+          )
+        : undefined;
 
     return {
       id: p.id,
@@ -1706,6 +1853,7 @@ export function sanitizeTableForPlayer(state: TableState, viewerId: string): Cli
       equippedAchievement: p.equippedAchievement,
       winStreak: p.winStreak ?? 0,
       level: p.level ?? 1,
+      ...(squidCount !== undefined ? { squids: squidCount, squidWeightedUnits } : {}),
     };
   });
 
@@ -1738,6 +1886,12 @@ export function sanitizeTableForPlayer(state: TableState, viewerId: string): Cli
     roomId: state.roomId,
     hostId: state.hostId,
     botEngine: state.botEngine,
+    gameMode: state.gameMode ?? 'cash',
+    tournamentLevel: state.tournamentLevel ?? 1,
+    tournamentLevelStartedAt: state.tournamentLevelStartedAt ?? null,
+    tournamentLevelEndsAt: state.tournamentLevelEndsAt ?? null,
+    tournamentBaseDurationSec:
+      state.tournamentBaseDurationSec ?? DEFAULT_TOURNAMENT_BASE_DURATION_SEC,
     phase: state.phase,
     handNumber: state.handNumber,
     smallBlind: state.smallBlind,
@@ -1773,5 +1927,6 @@ export function sanitizeTableForPlayer(state: TableState, viewerId: string): Cli
     },
     myAvailableActions: getAvailableActions(state, viewerId),
     myHandEvaluation,
+    squidGame: squidState,
   };
 }

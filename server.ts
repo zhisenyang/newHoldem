@@ -40,8 +40,21 @@ import { SlidingWindowRateLimiter } from "./server/rateLimiter";
 import { authorizeRoomDeletion, secretsMatch } from "./server/roomAuth";
 import { buildSessionReviewSummary } from "./src/shared/sessionReview";
 import {
+  createInitialSquidState,
+  updateTableSquidConfig,
+} from "./src/shared/squidGame";
+import {
+  DEFAULT_TOURNAMENT_BASE_MINUTES,
+  MAX_TOURNAMENT_BASE_MINUTES,
+  MIN_TOURNAMENT_BASE_MINUTES,
+  TOURNAMENT_INITIAL_BIG_BLIND,
+  TOURNAMENT_INITIAL_SMALL_BLIND,
+  TOURNAMENT_STARTING_CHIPS,
+} from "./src/shared/tournament";
+import {
   addPlayerToTable,
   advanceAllInRunoutStep,
+  advanceTournamentLevel,
   applyPlayerAction,
   AUTO_NEXT_HAND_DELAY_MS,
   canStartHand,
@@ -98,8 +111,11 @@ import type {
   HandCategory,
   PlayerAction,
   PlayerNudgeEvent,
+  RoomGameMode,
   RoomSummary,
   ServerWsMessage,
+  SquidGameConfig,
+  TablePlayer,
   TableState,
 } from "./src/shared/types";
 
@@ -151,6 +167,7 @@ interface RoomContext {
   isDefault: boolean;
   creatorId: string | null;
   creatorSecret: string | null;
+  creatorUid: string | null;
   state: TableState;
   chatHistory: ChatMessage[];
   seatSecrets: Map<string, string>;
@@ -169,6 +186,7 @@ interface RoomContext {
   botTimer: NodeJS.Timeout | null;
   allInTimer: NodeJS.Timeout | null;
   autoNextTimer: NodeJS.Timeout | null;
+  tournamentTimer: NodeJS.Timeout | null;
   botChatTimer: NodeJS.Timeout | null;
   botChatEnabled: boolean;
   deepseekApiKey: string | null;
@@ -299,6 +317,7 @@ function ensureDefaultClubRoom(): RoomContext {
       isDefault: true,
       creatorId: null,
       creatorSecret: null,
+      creatorUid: null,
       state: createTableState(
         "CLUB01",
         DEFAULT_SMALL_BLIND,
@@ -315,6 +334,7 @@ function ensureDefaultClubRoom(): RoomContext {
       botTimer: null,
       allInTimer: null,
       autoNextTimer: null,
+      tournamentTimer: null,
       botChatTimer: null,
       botChatEnabled: hasServerKey,
       deepseekApiKey: null,
@@ -327,6 +347,11 @@ function ensureDefaultClubRoom(): RoomContext {
       agentDebugSubscribers: new Set(),
     };
     ctx.state.botEngine = "gto";
+    const savedSettlements = sharedDb.getRoomSquidSettlements("CLUB01", 20);
+    if (savedSettlements.length > 0 && ctx.state.squidGame) {
+      ctx.state.squidGame.settlementHistory = savedSettlements;
+      ctx.state.squidGame.lastSettlement = savedSettlements[0];
+    }
     rooms.set("CLUB01", ctx);
   }
   return ctx;
@@ -344,8 +369,12 @@ function createCustomRoom(params: {
   allowRebuy?: boolean;
   botAutoReveal?: boolean;
   botEngine?: BotEngine;
+  gameMode?: RoomGameMode;
+  tournamentBaseMinutes?: number;
+  squidConfig?: Partial<SquidGameConfig>;
   creatorId?: string | null;
   creatorSecret?: string | null;
+  creatorUid?: string | null;
 }): { ok: true; ctx: RoomContext } | { ok: false; error: string } {
   const id = normalizeRoomId(params.roomId) || generateRoomId();
   const existing = rooms.get(id);
@@ -372,27 +401,46 @@ function createCustomRoom(params: {
     }
   }
 
-  const sb = Math.max(
-    1,
-    Math.min(
-      5000,
-      Math.floor(Number(params.smallBlind) || DEFAULT_SMALL_BLIND),
-    ),
-  );
+  const gameMode: RoomGameMode =
+    params.gameMode === "tournament" ? "tournament" : "cash";
+  const isTournament = gameMode === "tournament";
+  const sb = isTournament
+    ? TOURNAMENT_INITIAL_SMALL_BLIND
+    : Math.max(
+        1,
+        Math.min(
+          5000,
+          Math.floor(Number(params.smallBlind) || DEFAULT_SMALL_BLIND),
+        ),
+      );
   const rawBb = Math.floor(Number(params.bigBlind) || sb * 2);
-  const bb = Math.max(sb + 1, Math.min(10000, rawBb));
-  const startingChips = Math.max(
-    bb * 10,
-    Math.min(
-      200_000,
-      Math.floor(Number(params.startingChips) || STARTING_CHIPS),
-    ),
-  );
+  const bb = isTournament
+    ? TOURNAMENT_INITIAL_BIG_BLIND
+    : Math.max(sb + 1, Math.min(10000, rawBb));
+  const startingChips = isTournament
+    ? TOURNAMENT_STARTING_CHIPS
+    : Math.max(
+        bb * 10,
+        Math.min(
+          200_000,
+          Math.floor(Number(params.startingChips) || STARTING_CHIPS),
+        ),
+      );
+  const allowRebuy = isTournament ? false : params.allowRebuy !== false;
+  const rawBaseMinutes = Math.floor(Number(params.tournamentBaseMinutes));
+  const tournamentBaseMinutes = Number.isFinite(rawBaseMinutes)
+    ? Math.max(
+        MIN_TOURNAMENT_BASE_MINUTES,
+        Math.min(MAX_TOURNAMENT_BASE_MINUTES, rawBaseMinutes),
+      )
+    : DEFAULT_TOURNAMENT_BASE_MINUTES;
+  const tournamentBaseDurationSec = tournamentBaseMinutes * 60;
   const cleanName =
     (params.tableName ?? "").trim().slice(0, 24) || `牌桌 ${id}`;
   const hasServerKey = Boolean(process.env.DEEPSEEK_API_KEY?.trim());
   const cleanCreatorId = params.creatorId?.trim().slice(0, 48) || null;
   const cleanCreatorSecret = params.creatorSecret?.trim().slice(0, 64) || null;
+  const cleanCreatorUid = params.creatorUid?.trim().slice(0, 64) || null;
   const botEngine: BotEngine = params.botEngine === "agent" ? "agent" : "gto";
   const now = Date.now();
 
@@ -404,6 +452,7 @@ function createCustomRoom(params: {
     creatorId: cleanCreatorId && cleanCreatorSecret ? cleanCreatorId : null,
     creatorSecret:
       cleanCreatorId && cleanCreatorSecret ? cleanCreatorSecret : null,
+    creatorUid: cleanCreatorUid,
     state: createTableState(
       id,
       sb,
@@ -412,8 +461,13 @@ function createCustomRoom(params: {
       typeof params.turnTimeoutSec === "number"
         ? params.turnTimeoutSec
         : undefined,
-      params.allowRebuy !== false,
+      allowRebuy,
       Boolean(params.botAutoReveal),
+      gameMode,
+      {
+        squidConfig: params.squidConfig,
+        tournamentBaseDurationSec,
+      },
     ),
     chatHistory: [],
     seatSecrets: new Map(),
@@ -425,6 +479,7 @@ function createCustomRoom(params: {
     botTimer: null,
     allInTimer: null,
     autoNextTimer: null,
+    tournamentTimer: null,
     botChatTimer: null,
     botChatEnabled: hasServerKey,
     deepseekApiKey: null,
@@ -544,6 +599,7 @@ function canRequesterDeleteRoom(
   requesterPlayerId: string | null | undefined,
   requesterSeatSecret?: string | null,
   requireSecretCheck = false,
+  requesterUid: string | null = null,
 ): { ok: boolean; status?: number; error?: string } {
   return authorizeRoomDeletion(
     {
@@ -553,11 +609,13 @@ function canRequesterDeleteRoom(
       hasAnyHumanPlayer: ctx.state.players.some((p) => !p.isBot),
       creatorId: ctx.creatorId,
       creatorSecret: ctx.creatorSecret,
+      creatorUid: ctx.creatorUid,
       seatSecrets: ctx.seatSecrets,
     },
     requesterPlayerId,
     requesterSeatSecret,
     requireSecretCheck,
+    requesterUid,
   );
 }
 
@@ -573,6 +631,10 @@ function clearRoomTimers(ctx: RoomContext): void {
   if (ctx.autoNextTimer) {
     clearTimeout(ctx.autoNextTimer);
     ctx.autoNextTimer = null;
+  }
+  if (ctx.tournamentTimer) {
+    clearTimeout(ctx.tournamentTimer);
+    ctx.tournamentTimer = null;
   }
   if (ctx.botChatTimer) {
     clearTimeout(ctx.botChatTimer);
@@ -632,11 +694,14 @@ function sendJson(ws: WebSocket, payload: ServerWsMessage): void {
 }
 
 function toRoomSummary(ctx: RoomContext): RoomSummary {
+  const sq = (ctx.state.squidGame ?? createInitialSquidState(ctx.state.bigBlind)).config;
   return {
     roomId: ctx.state.roomId,
     tableName: ctx.tableName,
     playerCount: ctx.state.players.length,
     botEngine: ctx.state.botEngine ?? "gto",
+    gameMode: ctx.state.gameMode ?? "cash",
+    tournamentLevel: ctx.state.tournamentLevel ?? 1,
     phase: ctx.state.phase,
     smallBlind: ctx.state.smallBlind,
     bigBlind: ctx.state.bigBlind,
@@ -645,6 +710,10 @@ function toRoomSummary(ctx: RoomContext): RoomSummary {
     allowRebuy: ctx.state.allowRebuy,
     botAutoReveal: Boolean(ctx.state.botAutoReveal),
     createdAt: ctx.createdAt,
+    squidEnabled: sq.enabled,
+    squidMode: sq.mode,
+    squidBounty: sq.bountyPerSquid,
+    squidMultiplierRule: sq.multiplierRule,
   };
 }
 
@@ -1263,7 +1332,30 @@ function broadcastRoomState(ctx: RoomContext): void {
 
   scheduleAllInStepIfNeeded(ctx);
   scheduleAutoNextHandIfNeeded(ctx);
+  scheduleTournamentLevelIfNeeded(ctx);
   scheduleBotTurnIfNeeded(ctx);
+}
+
+function scheduleTournamentLevelIfNeeded(ctx: RoomContext): void {
+  if (ctx.tournamentTimer) {
+    clearTimeout(ctx.tournamentTimer);
+    ctx.tournamentTimer = null;
+  }
+  const { state } = ctx;
+  if (state.gameMode !== "tournament") return;
+  if (!state.tournamentLevelEndsAt) return;
+  const scheduledLevel = state.tournamentLevel ?? 1;
+  const delay = Math.max(0, state.tournamentLevelEndsAt - Date.now());
+  ctx.tournamentTimer = setTimeout(() => {
+    ctx.tournamentTimer = null;
+    if (!rooms.has(state.roomId)) return;
+    if (state.gameMode !== "tournament") return;
+    if ((state.tournamentLevel ?? 1) !== scheduledLevel) return;
+    const res = advanceTournamentLevel(state, Date.now());
+    if (!res.ok) return;
+    broadcastRoomState(ctx);
+    broadcastRoomsList();
+  }, Math.min(delay, 2_147_483_647));
 }
 
 function scheduleAllInStepIfNeeded(ctx: RoomContext): void {
@@ -1327,9 +1419,7 @@ function scheduleAutoNextHandIfNeeded(ctx: RoomContext): void {
     autoRebuyBustedBots(state);
     if (!canStartHand(state)) return;
     ctx.departedContributors = [];
-    const started = startNewHand(state, cryptoRng, Date.now(), {
-      stepAllIn: true,
-    });
+    const started = startNewHandAndPersistSquid(ctx);
     if (started.ok) {
       broadcastRoomState(ctx);
       broadcastRoomsList();
@@ -1453,9 +1543,14 @@ function recordMidHandDeparture(ctx: RoomContext, playerId: string): void {
   });
 }
 
-function rememberDepartedPlayerChips(ctx: RoomContext, playerId: string): void {
+function rememberDepartedPlayerChips(
+  ctx: RoomContext,
+  playerId: string,
+  departedPlayer?: TablePlayer,
+): void {
   if (ctx.state.allowRebuy) return;
-  const player = ctx.state.players.find((p) => p.id === playerId);
+  const player =
+    departedPlayer ?? ctx.state.players.find((p) => p.id === playerId);
   if (!player || player.isBot) return;
   const remaining = Math.max(0, Math.floor(player.chips));
   ctx.departedChips.set(playerId, remaining);
@@ -1463,6 +1558,56 @@ function rememberDepartedPlayerChips(ctx: RoomContext, playerId: string): void {
   if (uid) {
     ctx.departedChips.set(`uid:${uid}`, remaining);
   }
+}
+
+function persistNewestSquidSettlementIfTrigger(
+  ctx: RoomContext,
+  beforeLen: number,
+  beforeTopTs: number,
+  triggerReason: "player_leave" | "manual_settle",
+): void {
+  const newest = ctx.state.squidGame.settlementHistory[0];
+  if (
+    newest &&
+    newest.triggerReason === triggerReason &&
+    (ctx.state.squidGame.settlementHistory.length > beforeLen ||
+      newest.timestamp !== beforeTopTs)
+  ) {
+    sharedDb.recordSquidSettlement(ctx.state.roomId, newest);
+  }
+}
+
+function removePlayerAndPersistSquidLeave(
+  ctx: RoomContext,
+  playerId: string,
+): void {
+  const beforeLen = ctx.state.squidGame.settlementHistory.length;
+  const beforeTopTs = ctx.state.squidGame.settlementHistory[0]?.timestamp ?? 0;
+  removePlayerFromTable(ctx.state, playerId);
+  persistNewestSquidSettlementIfTrigger(
+    ctx,
+    beforeLen,
+    beforeTopTs,
+    "player_leave",
+  );
+}
+
+function startNewHandAndPersistSquid(
+  ctx: RoomContext,
+  now: number = Date.now(),
+): { ok: boolean; error?: string } {
+  const beforeLen = ctx.state.squidGame.settlementHistory.length;
+  const beforeTopTs = ctx.state.squidGame.settlementHistory[0]?.timestamp ?? 0;
+  const started = startNewHand(ctx.state, cryptoRng, now, { stepAllIn: true });
+  if (started.ok) {
+    persistNewestSquidSettlementIfTrigger(
+      ctx,
+      beforeLen,
+      beforeTopTs,
+      "manual_settle",
+    );
+  }
+  return started;
 }
 
 function cleanupPlayerFromCurrentRoom(
@@ -1483,8 +1628,8 @@ function cleanupPlayerFromCurrentRoom(
 
   if (immediate) {
     recordMidHandDeparture(ctx, playerId);
-    rememberDepartedPlayerChips(ctx, playerId);
-    removePlayerFromTable(ctx.state, playerId);
+    rememberDepartedPlayerChips(ctx, playerId, player);
+    removePlayerAndPersistSquidLeave(ctx, playerId);
     ctx.seatSecrets.delete(playerId);
     ctx.playerUids.delete(playerId);
     ctx.consecutiveTimeouts.delete(playerId);
@@ -1514,8 +1659,8 @@ function cleanupPlayerFromCurrentRoom(
       );
       if (stillDisconnected) {
         recordMidHandDeparture(ctx, playerId);
-        rememberDepartedPlayerChips(ctx, playerId);
-        removePlayerFromTable(ctx.state, playerId);
+        rememberDepartedPlayerChips(ctx, playerId, stillDisconnected);
+        removePlayerAndPersistSquidLeave(ctx, playerId);
         ctx.seatSecrets.delete(playerId);
         ctx.playerUids.delete(playerId);
         ctx.consecutiveTimeouts.delete(playerId);
@@ -1933,6 +2078,14 @@ async function startServer() {
       typeof req.headers["x-seat-secret"] === "string"
         ? req.headers["x-seat-secret"].trim().slice(0, 64)
         : null;
+    const creatorAuthHeader =
+      typeof req.headers.authorization === "string" &&
+      req.headers.authorization.startsWith("Bearer ")
+        ? req.headers.authorization.slice(7).trim()
+        : null;
+    const creatorUid = creatorAuthHeader
+      ? (authStore.verifySessionToken(creatorAuthHeader)?.uid ?? null)
+      : null;
     const {
       tableName,
       roomId,
@@ -1943,6 +2096,9 @@ async function startServer() {
       allowRebuy,
       botAutoReveal,
       botEngine,
+      gameMode,
+      tournamentBaseMinutes,
+      squidConfig,
     } = req.body ?? {};
     const created = createCustomRoom({
       tableName,
@@ -1956,8 +2112,18 @@ async function startServer() {
       botAutoReveal:
         typeof botAutoReveal === "boolean" ? botAutoReveal : undefined,
       botEngine: botEngine === "agent" ? "agent" : "gto",
+      gameMode: gameMode === "tournament" ? "tournament" : "cash",
+      tournamentBaseMinutes:
+        typeof tournamentBaseMinutes === "number"
+          ? tournamentBaseMinutes
+          : undefined,
+      squidConfig:
+        squidConfig && typeof squidConfig === "object"
+          ? (squidConfig as Partial<SquidGameConfig>)
+          : undefined,
       creatorId,
       creatorSecret,
+      creatorUid,
     });
     if (!created.ok) {
       res.status(429).json({ error: created.error });
@@ -1982,11 +2148,20 @@ async function startServer() {
       typeof req.headers["x-seat-secret"] === "string"
         ? req.headers["x-seat-secret"].trim().slice(0, 64)
         : null;
+    const requesterAuthHeader =
+      typeof req.headers.authorization === "string" &&
+      req.headers.authorization.startsWith("Bearer ")
+        ? req.headers.authorization.slice(7).trim()
+        : null;
+    const requesterUid = requesterAuthHeader
+      ? (authStore.verifySessionToken(requesterAuthHeader)?.uid ?? null)
+      : null;
     const authCheck = canRequesterDeleteRoom(
       ctx,
       requesterId,
       requesterSecret,
       true,
+      requesterUid,
     );
     if (!authCheck.ok) {
       res.status(authCheck.status ?? 403).json({ error: authCheck.error });
@@ -2234,7 +2409,17 @@ async function startServer() {
                 ? msg.botAutoReveal
                 : undefined,
             botEngine: msg.botEngine === "agent" ? "agent" : "gto",
+            gameMode: msg.gameMode === "tournament" ? "tournament" : "cash",
+            tournamentBaseMinutes:
+              typeof msg.tournamentBaseMinutes === "number"
+                ? msg.tournamentBaseMinutes
+                : undefined,
+            squidConfig:
+              msg.squidConfig && typeof msg.squidConfig === "object"
+                ? msg.squidConfig
+                : undefined,
             creatorId: session.playerId,
+            creatorUid: session.verifiedUid,
           });
           if (!created.ok) {
             sendJson(ws, { type: "error", message: created.error });
@@ -2260,6 +2445,7 @@ async function startServer() {
             session.playerId,
             null,
             false,
+            session.verifiedUid,
           );
           if (!authCheck.ok) {
             sendJson(ws, {
@@ -2352,6 +2538,10 @@ async function startServer() {
                 }
               }
               if (rebindPlayerIdInTable(ctx.state, oldId, cleanId)) {
+                if (ctx.creatorId === oldId) {
+                  ctx.creatorId = cleanId;
+                  if (incomingSecret) ctx.creatorSecret = incomingSecret;
+                }
                 ctx.seatSecrets.delete(oldId);
                 if (incomingSecret) {
                   ctx.seatSecrets.set(cleanId, incomingSecret);
@@ -2733,9 +2923,7 @@ async function startServer() {
             return;
           }
           ctx.departedContributors = [];
-          const started = startNewHand(ctx.state, cryptoRng, Date.now(), {
-            stepAllIn: true,
-          });
+          const started = startNewHandAndPersistSquid(ctx);
           if (!started.ok) {
             sendJson(ws, {
               type: "error",
@@ -2964,9 +3152,36 @@ async function startServer() {
           return;
         }
 
+        if (msg.type === "update_squid_settings") {
+          if (!isRoomHost) {
+            sendJson(ws, { type: "error", message: "仅房主可修改鱿鱼游戏设置" });
+            return;
+          }
+          const res = updateTableSquidConfig(ctx.state, msg.config ?? {}, {
+            resetCurrentRound: Boolean(msg.resetCurrentRound),
+          });
+          if (!res.ok) {
+            sendJson(ws, {
+              type: "error",
+              message: res.error ?? "鱿鱼游戏设置无效",
+            });
+            return;
+          }
+          broadcastRoomState(ctx);
+          broadcastRoomsList();
+          return;
+        }
+
         if (msg.type === "update_blind_settings") {
           if (!isRoomHost) {
             sendJson(ws, { type: "error", message: "仅房主可调整盲注设置" });
+            return;
+          }
+          if (ctx.state.gameMode === "tournament") {
+            sendJson(ws, {
+              type: "error",
+              message: "锦标赛模式盲注由系统按级别自动升级，不能手动调整",
+            });
             return;
           }
           const res = updateTableBlindSettings(ctx.state, {

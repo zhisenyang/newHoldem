@@ -10,6 +10,7 @@ import {
 } from '../../src/shared/pokerEngine';
 import {
   buildAgentPrompt,
+  buildSquidSection,
   buildSystemPrompt,
   chatMentionsHoleCards,
   formatCards,
@@ -203,4 +204,94 @@ test('formatHandSummary produces a deterministic one-line summary and system pro
   assert.ok(system.includes('table_chat 是可选工具'));
   assert.ok(system.includes('poker_action'));
   assert.ok(system.includes('table_chat'));
+});
+
+
+test('buildAgentPrompt includes full Squid rules and every player squid holding', () => {
+  const state = createTableState(
+    'SQUID_PROMPT',
+    100,
+    200,
+    50_000,
+    30,
+    true,
+    {
+      enabled: true,
+      mode: 'progressive',
+      bountyPerSquid: 500,
+      multiplierRule: 'double',
+      maxMultiplier: 8,
+      squidCountPreset: 'n_plus_3',
+      allowMultiplePerPlayer: true,
+      endOnSingleZero: true,
+      splitPotRule: 'main_winner',
+      sevenTwoBonus: 200,
+      autoRestartRound: true,
+    },
+  );
+  addPlayerToTable(state, { id: 'p0', name: '陈默' });
+  addPlayerToTable(state, { id: 'p1', name: '人类玩家' });
+  addPlayerToTable(state, { id: 'p2', name: '林澈' });
+  assert.equal(startNewHand(state, () => 0.5, 1_000_000, { stepAllIn: true }).ok, true);
+  state.squidGame.playerSquids = { p0: 2, p1: 1, p2: 0 };
+  state.squidGame.remainingSquids = 3;
+
+  const view = sanitizeTableForPlayer(state, 'p2');
+  const prompt = buildAgentPrompt({
+    view,
+    botId: 'p2',
+    events: [],
+    trigger: 'turn',
+    includeHandMarker: false,
+    isTurn: true,
+  });
+  assert.ok(prompt.includes('【鱿鱼游戏（公开规则与当前持仓）】'));
+  assert.ok(prompt.includes('多鱿鱼累进'));
+  assert.ok(prompt.includes('单价：500 筹码'));
+  assert.ok(prompt.includes('翻倍（第 n 只折算 2^(n-1)×，单只封顶 8×）'));
+  assert.ok(prompt.includes('结算触发'));
+  assert.ok(prompt.includes('结算方式'));
+  assert.ok(prompt.includes('7-2 彩头'));
+  assert.ok(prompt.includes('200 筹码'));
+  assert.ok(prompt.includes('陈默：2 只 · 折算 3× · 已上岸'));
+  assert.ok(prompt.includes('人类玩家：1 只 · 折算 1× · 已上岸'));
+  assert.ok(prompt.includes('林澈（你）：0 只 · 折算 0× · 未上岸'));
+  assert.ok(prompt.includes('当前处于鱿鱼泡沫期'));
+  assert.ok(prompt.includes('未上岸 1 人'));
+  assert.ok(prompt.includes('你的处境：持有 0 只'));
+
+  // Disabled squid game produces no squid section.
+  const cashState = createHeadsUpState();
+  const cashView = sanitizeTableForPlayer(cashState, 'bot1');
+  assert.equal(buildSquidSection(cashView, 'bot1'), '');
+});
+
+test('buildSquidSection describes standup mode limits and single-zero trigger', () => {
+  const state = createTableState(
+    'SQUID_STANDUP_PROMPT',
+    10,
+    20,
+    2000,
+    30,
+    true,
+    {
+      enabled: true,
+      mode: 'standup',
+      bountyPerSquid: 100,
+      sevenTwoBonus: 0,
+    },
+  );
+  addPlayerToTable(state, { id: 'p0', name: '甲' });
+  addPlayerToTable(state, { id: 'p1', name: '乙' });
+  startNewHand(state, () => 0.5, 1_000_000, { stepAllIn: true });
+  state.squidGame.playerSquids = { p0: 1, p1: 0 };
+  state.squidGame.remainingSquids = 0;
+  const view = sanitizeTableForPlayer(state, 'p1');
+  const section = buildSquidSection(view, 'p1');
+  assert.ok(section.includes('站立模式'));
+  assert.ok(section.includes('每人限拿：1 只'));
+  assert.ok(section.includes('站立模式下'));
+  assert.ok(section.includes('7-2 彩头：本桌未启用'));
+  assert.ok(section.includes('甲：1 只 · 折算 1× · 已上岸'));
+  assert.ok(section.includes('乙（你）：0 只 · 折算 0× · 未上岸'));
 });

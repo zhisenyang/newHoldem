@@ -12,8 +12,30 @@ import type {
   EquippedAchievementPref,
 } from '../shared/achievements';
 import { sanitizeAvatar } from '../shared/avatarUtils';
+import {
+  createDefaultSquidConfig,
+  sanitizeSquidConfig,
+} from '../shared/squidGame';
 import { resolvePlayerAvatarProfile, type RankTier } from '../shared/playerProfile';
-import type { BotEngine, LeaderboardEntry, RoomSummary } from '../shared/types';
+import {
+  DEFAULT_TOURNAMENT_BASE_MINUTES,
+  formatTournamentDuration,
+  getTournamentLevel,
+  listTournamentLevels,
+  MAX_TOURNAMENT_BASE_MINUTES,
+  MIN_TOURNAMENT_BASE_MINUTES,
+  TOURNAMENT_INITIAL_BIG_BLIND,
+  TOURNAMENT_INITIAL_SMALL_BLIND,
+  TOURNAMENT_STARTING_CHIPS,
+} from '../shared/tournament';
+import type {
+  BotEngine,
+  LeaderboardEntry,
+  RoomGameMode,
+  RoomSummary,
+  SquidGameConfig,
+} from '../shared/types';
+import { SquidConfigFields } from './SquidConfigFields';
 import { useAuth } from '../context/AuthContext';
 import type { PersonalCenterTab } from './PersonalCenterModal';
 import { PlayerAvatar } from './PlayerAvatar';
@@ -43,6 +65,9 @@ interface TitleScreenProps {
     allowRebuy?: boolean;
     botAutoReveal?: boolean;
     botEngine?: BotEngine;
+    gameMode?: RoomGameMode;
+    tournamentBaseMinutes?: number;
+    squidConfig?: Partial<SquidGameConfig>;
   }) => Promise<RoomSummary | null>;
   onDeleteRoom: (roomId: string) => Promise<void> | void;
   onOpenPersonalCenter: (tab?: PersonalCenterTab) => void;
@@ -116,7 +141,39 @@ export function TitleScreen({
   const [allowRebuy, setAllowRebuy] = useState<boolean>(true);
   const [botAutoReveal, setBotAutoReveal] = useState<boolean>(false);
   const [botEngine, setBotEngine] = useState<BotEngine>('gto');
+  const [gameMode, setGameMode] = useState<RoomGameMode>('cash');
+  const [tournamentBaseMinutes, setTournamentBaseMinutes] = useState<number>(
+    DEFAULT_TOURNAMENT_BASE_MINUTES
+  );
+  const [squidConfig, setSquidConfig] = useState<SquidGameConfig>(() =>
+    createDefaultSquidConfig(20)
+  );
   const [creating, setCreating] = useState(false);
+
+  const selectGameMode = (mode: RoomGameMode) => {
+    setGameMode(mode);
+    if (mode === 'tournament') {
+      setCustomSb(TOURNAMENT_INITIAL_SMALL_BLIND);
+      setCustomBb(TOURNAMENT_INITIAL_BIG_BLIND);
+      setStartingChips(TOURNAMENT_STARTING_CHIPS);
+      setAllowRebuy(false);
+      setSquidConfig((prev) =>
+        sanitizeSquidConfig(
+          { bountyPerSquid: TOURNAMENT_INITIAL_BIG_BLIND * 2 },
+          TOURNAMENT_INITIAL_BIG_BLIND,
+          prev
+        )
+      );
+    } else {
+      setCustomSb(10);
+      setCustomBb(20);
+      setStartingChips(2000);
+      setAllowRebuy(true);
+      setSquidConfig((prev) =>
+        sanitizeSquidConfig({ bountyPerSquid: 40 }, 20, prev)
+      );
+    }
+  };
 
   const avatar = sanitizeAvatar(initialAvatar);
 
@@ -189,21 +246,39 @@ export function TitleScreen({
     );
     const safeTurnTimeout =
       turnTimeoutSec <= 0 ? 0 : Math.max(10, Math.min(180, Math.floor(Number(turnTimeoutSec) || 30)));
+    const effectiveSb =
+      gameMode === 'tournament' ? TOURNAMENT_INITIAL_SMALL_BLIND : sb;
+    const effectiveBb =
+      gameMode === 'tournament' ? TOURNAMENT_INITIAL_BIG_BLIND : bb;
+    const safeBaseMinutes = Math.max(
+      MIN_TOURNAMENT_BASE_MINUTES,
+      Math.min(
+        MAX_TOURNAMENT_BASE_MINUTES,
+        Math.floor(Number(tournamentBaseMinutes) || DEFAULT_TOURNAMENT_BASE_MINUTES)
+      )
+    );
     try {
       const created = await onCreateRoom({
         tableName: newTableName.trim(),
-        smallBlind: sb,
-        bigBlind: bb,
-        startingChips: safeStarting,
+        smallBlind: effectiveSb,
+        bigBlind: effectiveBb,
+        startingChips:
+          gameMode === 'tournament' ? TOURNAMENT_STARTING_CHIPS : safeStarting,
         turnTimeoutSec: safeTurnTimeout,
-        allowRebuy,
+        allowRebuy: gameMode === 'tournament' ? false : allowRebuy,
         botAutoReveal,
         botEngine,
+        gameMode,
+        tournamentBaseMinutes: safeBaseMinutes,
+        squidConfig: squidConfig.enabled
+          ? sanitizeSquidConfig(squidConfig, effectiveBb, squidConfig)
+          : undefined,
       });
       if (created) {
         setNewTableName('');
-        setAllowRebuy(true);
+        setAllowRebuy(gameMode !== 'tournament');
         setBotAutoReveal(false);
+        setSquidConfig(createDefaultSquidConfig(20));
         setCreateOpen(false);
         openSeatModalForRoom(created.roomId, created.tableName);
       }
@@ -211,6 +286,14 @@ export function TitleScreen({
       setCreating(false);
     }
   };
+
+  const safeTournamentBaseSec = Math.max(
+    MIN_TOURNAMENT_BASE_MINUTES,
+    Math.min(
+      MAX_TOURNAMENT_BASE_MINUTES,
+      Math.floor(Number(tournamentBaseMinutes) || DEFAULT_TOURNAMENT_BASE_MINUTES)
+    )
+  ) * 60;
 
   const displayError = authError || errorMessage;
 
@@ -449,6 +532,133 @@ export function TitleScreen({
               </div>
 
               <div>
+                <div className="mb-1.5 flex items-center justify-between">
+                  <span className="text-[11px] font-medium text-[#A1ABA6]">玩法模式</span>
+                  <span className="text-[11px] text-[#8CC9AA]">
+                    {gameMode === 'tournament'
+                      ? '锦标赛 · 自动升盲淘汰制'
+                      : '现金局 · 固定盲注'}
+                  </span>
+                </div>
+                <div className="grid grid-cols-2 gap-1.5">
+                  <button
+                    type="button"
+                    data-testid="game-mode-cash"
+                    aria-pressed={gameMode === 'cash'}
+                    onClick={() => selectGameMode('cash')}
+                    className={`touch-manipulation h-8 rounded border text-xs font-semibold transition-colors cursor-pointer ${
+                      gameMode === 'cash'
+                        ? 'border-[#D4A853] bg-[#D4A853]/18 text-[#F5E4B8]'
+                        : 'border-white/[0.1] bg-[#080A0B] text-[#949E99] hover:text-white'
+                    }`}
+                  >
+                    现金局
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="game-mode-tournament"
+                    aria-pressed={gameMode === 'tournament'}
+                    onClick={() => selectGameMode('tournament')}
+                    className={`touch-manipulation h-8 rounded border text-xs font-semibold transition-colors cursor-pointer ${
+                      gameMode === 'tournament'
+                        ? 'border-[#D4A853] bg-[#D4A853]/18 text-[#F5E4B8]'
+                        : 'border-white/[0.1] bg-[#080A0B] text-[#949E99] hover:text-white'
+                    }`}
+                  >
+                    锦标赛
+                  </button>
+                </div>
+              </div>
+
+              {gameMode === 'tournament' && (
+                <div
+                  data-testid="tournament-preset-card"
+                  className="rounded border border-[#D4A853]/30 bg-[#12110C]/80 px-3 py-2.5 text-[11px] text-[#C8D0CC]"
+                >
+                  <div className="grid grid-cols-2 gap-x-3 gap-y-1">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[#8E9893]">初始买入</span>
+                      <span className="font-mono-num font-semibold text-[#F5E4B8]">
+                        {TOURNAMENT_STARTING_CHIPS.toLocaleString()}
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[#8E9893]">起始盲注</span>
+                      <span className="font-mono-num font-semibold text-[#F5E4B8]">
+                        {TOURNAMENT_INITIAL_SMALL_BLIND}/{TOURNAMENT_INITIAL_BIG_BLIND}
+                      </span>
+                    </div>
+                  </div>
+                  <div className="mt-2 border-t border-white/[0.06] pt-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[10.5px] text-[#8E9893]">
+                        基础级别时间（首级）
+                      </span>
+                      <span className="font-mono-num text-[10.5px] text-[#F5E4B8]">
+                        {tournamentBaseMinutes} 分钟
+                      </span>
+                    </div>
+                    <div className="mt-1.5 grid grid-cols-6 gap-1">
+                      {[10, 15, 20, 25, 30].map((mins) => (
+                        <button
+                          key={mins}
+                          type="button"
+                          data-testid={`tournament-base-min-${mins}`}
+                          onClick={() => setTournamentBaseMinutes(mins)}
+                          className={`font-mono-num h-7 rounded border text-[11px] font-semibold transition-colors cursor-pointer ${
+                            tournamentBaseMinutes === mins
+                              ? 'border-[#D4A853] bg-[#D4A853]/18 text-[#F5E4B8]'
+                              : 'border-white/[0.1] bg-[#080A0B] text-[#949E99] hover:text-white'
+                          }`}
+                        >
+                          {mins}m
+                        </button>
+                      ))}
+                      <input
+                        type="number"
+                        data-testid="tournament-base-min-input"
+                        min={MIN_TOURNAMENT_BASE_MINUTES}
+                        max={MAX_TOURNAMENT_BASE_MINUTES}
+                        aria-label="自定义基础级别时间（分钟）"
+                        value={tournamentBaseMinutes}
+                        onChange={(e) =>
+                          setTournamentBaseMinutes(
+                            Math.max(
+                              MIN_TOURNAMENT_BASE_MINUTES,
+                              Math.min(
+                                MAX_TOURNAMENT_BASE_MINUTES,
+                                Math.floor(Number(e.target.value) || DEFAULT_TOURNAMENT_BASE_MINUTES)
+                              )
+                            )
+                          )
+                        }
+                        className="font-mono-num h-7 w-full rounded border border-white/[0.12] bg-[#080A0B] px-1 text-center text-[11px] text-[#E8CF96] focus:border-[#D4A853] focus:outline-none"
+                      />
+                    </div>
+                    <p className="mt-1 text-[10px] text-[#7D8883]">
+                      后续按 25/25/20/20/15/15/12/10 分钟比例递减（10m → 10/10/8/8/6/6/5/4m）
+                    </p>
+                  </div>
+                  <div className="mt-2 max-h-28 space-y-0.5 overflow-y-auto chat-scroll border-t border-white/[0.06] pt-2 text-[10.5px] leading-relaxed text-[#9AA5A0]">
+                    {listTournamentLevels(9, safeTournamentBaseSec).map((lvl) => (
+                      <div key={lvl.level} className="flex items-center justify-between gap-2">
+                        <span>第 {lvl.level} 级 · {lvl.smallBlind}/{lvl.bigBlind}</span>
+                        <span className="font-mono-num">{formatTournamentDuration(lvl.durationSec)}</span>
+                      </div>
+                    ))}
+                    <div className="pt-0.5 text-[#7D8883]">
+                      第 10 级起每 {formatTournamentDuration(getTournamentLevel(10, safeTournamentBaseSec).durationSec)} 翻倍（20,000/40,000、40,000/80,000…）
+                    </div>
+                  </div>
+                  <p className="mt-2 text-[10.5px] text-[#7D8883]">
+                    首手开始计时，自动升盲；锦标赛为淘汰制，不可补码。
+                  </p>
+                </div>
+              )}
+
+              {gameMode === 'cash' && (
+              <>
+              <div>
                 <span className="block text-[11px] font-medium text-[#A1ABA6] mb-1.5">
                   盲注级别
                 </span>
@@ -544,6 +754,9 @@ export function TitleScreen({
                 </div>
               </div>
 
+              </>
+              )}
+
               <div>
                 <div className="flex items-center justify-between mb-1.5">
                   <span className="text-[11px] font-medium text-[#A1ABA6]">回合倒计时</span>
@@ -635,34 +848,112 @@ export function TitleScreen({
                 </p>
               </div>
 
-              <label
-                htmlFor="create-allow-rebuy-checkbox"
-                className="flex items-start gap-2.5 rounded border border-white/[0.08] bg-[#080A0B]/70 px-3 py-2.5 cursor-pointer hover:border-white/[0.16] transition-colors select-none"
-              >
-                <input
-                  id="create-allow-rebuy-checkbox"
-                  data-testid="allow-rebuy-checkbox"
-                  type="checkbox"
-                  checked={allowRebuy}
-                  onChange={(e) => setAllowRebuy(e.target.checked)}
-                  className="mt-0.5 h-4 w-4 shrink-0 rounded border-white/25 bg-[#101416] accent-[#D4A853] cursor-pointer"
-                />
-                <span className="min-w-0 flex-1">
-                  <span className="flex items-center justify-between gap-2 text-xs font-medium text-[#E8EDE9]">
-                    <span>允许玩家随意补充筹码</span>
-                    <span
-                      className={`text-[10px] font-semibold ${
-                        allowRebuy ? 'text-[#8CC9AA]' : 'text-[#F59E0B]'
-                      }`}
-                    >
-                      {allowRebuy ? '可补码' : '禁补码'}
+              {gameMode === 'cash' ? (
+                <label
+                  htmlFor="create-allow-rebuy-checkbox"
+                  className="flex items-start gap-2.5 rounded border border-white/[0.08] bg-[#080A0B]/70 px-3 py-2.5 cursor-pointer hover:border-white/[0.16] transition-colors select-none"
+                >
+                  <input
+                    id="create-allow-rebuy-checkbox"
+                    data-testid="allow-rebuy-checkbox"
+                    type="checkbox"
+                    checked={allowRebuy}
+                    onChange={(e) => setAllowRebuy(e.target.checked)}
+                    className="mt-0.5 h-4 w-4 shrink-0 rounded border-white/25 bg-[#101416] accent-[#D4A853] cursor-pointer"
+                  />
+                  <span className="min-w-0 flex-1">
+                    <span className="flex items-center justify-between gap-2 text-xs font-medium text-[#E8EDE9]">
+                      <span>允许玩家随意补充筹码</span>
+                      <span
+                        className={`text-[10px] font-semibold ${
+                          allowRebuy ? 'text-[#8CC9AA]' : 'text-[#F59E0B]'
+                        }`}
+                      >
+                        {allowRebuy ? '可补码' : '禁补码'}
+                      </span>
+                    </span>
+                    <span className="mt-0.5 block text-[11px] text-[#838D88]">
+                      开启后玩家可在局间或出局时补满至初始筹码；取消勾选则本桌禁止补码（淘汰制）
                     </span>
                   </span>
-                  <span className="mt-0.5 block text-[11px] text-[#838D88]">
-                    开启后玩家可在局间或出局时补满至初始筹码；取消勾选则本桌禁止补码（淘汰制）
+                </label>
+              ) : (
+                <div className="flex items-start gap-2.5 rounded border border-[#F59E0B]/25 bg-[#0B0A08]/75 px-3 py-2.5 text-[11px] text-[#9AA5A0]">
+                  <span className="shrink-0 rounded bg-[#F59E0B]/15 px-1.5 py-0.5 text-[10px] font-semibold text-[#FBBF24]">
+                    淘汰制
                   </span>
-                </span>
-              </label>
+                  <span>
+                    锦标赛默认禁止补码，筹码归零即出局；盲注按级别自动升级。
+                  </span>
+                </div>
+              )}
+
+              {/* Multi-dimensional Squid Game Config */}
+              <div className="rounded border border-white/[0.08] bg-[#080A0B]/70 p-3 space-y-3">
+                <label
+                  htmlFor="create-squid-enabled-checkbox"
+                  className="flex items-start gap-2.5 cursor-pointer select-none"
+                >
+                  <input
+                    id="create-squid-enabled-checkbox"
+                    data-testid="create-squid-enabled-checkbox"
+                    type="checkbox"
+                    checked={squidConfig.enabled}
+                    onChange={(e) => {
+                      const nextEnabled = e.target.checked;
+                      const safeBb = Math.max(
+                        2,
+                        Math.floor(
+                          Number(gameMode === 'tournament' ? TOURNAMENT_INITIAL_BIG_BLIND : customBb) || 20
+                        )
+                      );
+                      setSquidConfig((prev) =>
+                        sanitizeSquidConfig(
+                          {
+                            enabled: nextEnabled,
+                            ...(nextEnabled && prev.bountyPerSquid === 40 && safeBb !== 20
+                              ? { bountyPerSquid: safeBb * 2 }
+                              : {}),
+                          },
+                          safeBb,
+                          prev
+                        )
+                      );
+                    }}
+                    className="mt-0.5 h-4 w-4 shrink-0 rounded border-white/25 bg-[#101416] accent-[#D4A853] cursor-pointer"
+                  />
+                  <span className="min-w-0 flex-1">
+                    <span className="flex items-center justify-between gap-2 text-xs font-medium text-[#E8EDE9]">
+                      <span>🦑 开启鱿鱼游戏（Squid Game）</span>
+                      <span
+                        className={`text-[10px] font-semibold ${
+                          squidConfig.enabled ? 'text-[#E8CF96]' : 'text-[#7D8882]'
+                        }`}
+                      >
+                        {squidConfig.enabled ? '已开启' : '未开启'}
+                      </span>
+                    </span>
+                    <span className="mt-0.5 block text-[11px] text-[#838D88]">
+                      支持多鱿鱼累进翻倍、站立模式、任意单价与 7-2 彩头，AI 陪练会自动适应泡沫期高压博弈
+                    </span>
+                  </span>
+                </label>
+
+                {squidConfig.enabled && (
+                  <div className="border-t border-white/[0.06] pt-3">
+                    <SquidConfigFields
+                      value={squidConfig}
+                      bigBlind={Math.max(
+                        2,
+                        Math.floor(
+                          Number(gameMode === 'tournament' ? TOURNAMENT_INITIAL_BIG_BLIND : customBb) || 20
+                        )
+                      )}
+                      onChange={setSquidConfig}
+                    />
+                  </div>
+                )}
+              </div>
 
               <label
                 htmlFor="create-bot-auto-reveal-checkbox"
@@ -770,6 +1061,22 @@ export function TitleScreen({
                         <>
                           <span aria-hidden="true">·</span>
                           <span className="text-[#C4A6F0] font-medium">Agent</span>
+                        </>
+                      )}
+                      {room.gameMode === 'tournament' && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span className="text-[#F5E4B8] font-medium">
+                            锦标赛{(room.tournamentLevel ?? 1) > 1 ? ` 第${room.tournamentLevel}级` : ''}
+                          </span>
+                        </>
+                      )}
+                      {room.squidEnabled && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span className="font-mono-num text-[#E8CF96] font-medium">
+                            🦑 鱿鱼 · 单价 {room.squidBounty ?? room.bigBlind * 2}
+                          </span>
                         </>
                       )}
                       <span aria-hidden="true">·</span>

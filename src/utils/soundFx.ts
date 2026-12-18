@@ -1211,6 +1211,55 @@ class SoundFx {
       shimmer.stop(t + dur + 0.02);
     });
   }
+
+  /**
+   * Warm two-note gold chime + crisp chip tap when a player wins a Squid Game token.
+   */
+  public playSquidAward(): void {
+    const ctx = this.ensureSfxContext();
+    if (!ctx || !this.sfxGain) return;
+    const now = ctx.currentTime;
+    const notes = [659.25, 987.77];
+    notes.forEach((freq, idx) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'triangle';
+      const t = now + idx * 0.08;
+      osc.frequency.setValueAtTime(freq, t);
+      gain.gain.setValueAtTime(0.001, t);
+      gain.gain.linearRampToValueAtTime(0.055, t + 0.015);
+      gain.gain.exponentialRampToValueAtTime(0.0008, t + 0.28);
+      osc.connect(gain).connect(this.sfxGain!);
+      osc.start(t);
+      osc.stop(t + 0.3);
+    });
+    this.playChipStackTap(110);
+  }
+
+  /**
+   * Deep velvet brass chord + cascading chip payout when a Squid Game round settles.
+   */
+  public playSquidSettlement(): void {
+    const ctx = this.ensureSfxContext();
+    if (!ctx || !this.sfxGain) return;
+    this.duckBgmBriefly(0.12, 0.75);
+    const now = ctx.currentTime;
+    const notes = [293.66, 440, 587.33, 880];
+    notes.forEach((freq, idx) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = idx === 0 ? 'sawtooth' : 'triangle';
+      const t = now + idx * 0.065;
+      osc.frequency.setValueAtTime(freq, t);
+      gain.gain.setValueAtTime(0.001, t);
+      gain.gain.linearRampToValueAtTime(idx === 0 ? 0.032 : 0.05, t + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.0007, t + 0.52);
+      osc.connect(gain).connect(this.sfxGain!);
+      osc.start(t);
+      osc.stop(t + 0.55);
+    });
+    this.playChipCollision(6, 120);
+  }
 }
 
 export const soundFx = new SoundFx();
