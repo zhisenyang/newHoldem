@@ -432,10 +432,48 @@ export interface NextBlindPreview {
   bigBlindSeatIndex: number | null;
 }
 
+export type CoachActionType =
+  | 'fold'
+  | 'check'
+  | 'call'
+  | 'bet'
+  | 'raise'
+  | 'all_in';
+
+export interface GtoCoachSizing {
+  minRaiseTo: number;
+  maxRaiseTo: number;
+  suggestedTo?: number;
+}
+
+export interface GtoCoachOption {
+  action: CoachActionType;
+  label: string;
+  /** Exact preflop GTO mixed-strategy frequency; null when postflop only gives a recommended action. */
+  frequencyPct: number | null;
+  recommended: boolean;
+  sizingTo?: number;
+}
+
+export interface GtoCoachAdvice {
+  street: 'preflop' | 'flop' | 'turn' | 'river';
+  position: string;
+  canonicalHand: string;
+  recommendedAction: CoachActionType;
+  recommendedLabel: string;
+  options: GtoCoachOption[];
+  effectiveStackBB: number;
+  potOddsPct: number;
+  equityPct: number | null;
+  rationale: string;
+  sizing?: GtoCoachSizing | null;
+}
+
 export interface TableState {
   roomId: string;
   hostId: string | null;
   botEngine?: BotEngine;
+  coachMode?: boolean;
   gameMode?: RoomGameMode;
   tournamentLevel?: number;
   tournamentLevelStartedAt?: number | null;
@@ -515,6 +553,7 @@ export interface ClientTableView {
   roomId: string;
   hostId: string | null;
   botEngine?: BotEngine;
+  coachMode?: boolean;
   gameMode?: RoomGameMode;
   agentDebugEnabled?: boolean;
   tournamentLevel?: number;
@@ -552,6 +591,7 @@ export interface ClientTableView {
   analytics: RoomAnalyticsView;
   myAvailableActions: AvailableActions | null;
   myHandEvaluation: HandEvaluation | null;
+  myGtoCoach: GtoCoachAdvice | null;
   squidGame: SquidGameState;
 }
 
@@ -580,6 +620,7 @@ export interface RoomSummary {
   tableName: string;
   playerCount: number;
   botEngine?: BotEngine;
+  coachMode?: boolean;
   gameMode?: RoomGameMode;
   tournamentLevel?: number;
   phase: StreetPhase;
@@ -703,6 +744,7 @@ export type ClientWsMessage =
       allowRebuy?: boolean;
       botAutoReveal?: boolean;
       botEngine?: BotEngine;
+      coachMode?: boolean;
       gameMode?: RoomGameMode;
       tournamentBaseMinutes?: number;
       squidConfig?: Partial<SquidGameConfig>;
@@ -715,6 +757,7 @@ export type ClientWsMessage =
   | { type: 'nudge_player'; targetPlayerId: string }
   | { type: 'toggle_auto_next'; enabled: boolean }
   | { type: 'toggle_bot_auto_reveal'; enabled: boolean }
+  | { type: 'toggle_coach_mode'; enabled: boolean }
   | { type: 'add_bot' }
   | { type: 'fill_bots'; targetCount?: number }
   | { type: 'remove_bot'; botId: string }

@@ -18,6 +18,7 @@ import {
   shouldTurnWatchdogAct,
 } from "./server/agentPlayer/agentTurn";
 import { chooseBotAction } from "./server/botAi";
+import { computeGtoCoachAdvice } from "./server/coachAdvice";
 import { chooseBotActionWithAiEnhancement } from "./server/botAiAdvisor";
 import {
   buildBotChatMessages,
@@ -369,6 +370,7 @@ function createCustomRoom(params: {
   allowRebuy?: boolean;
   botAutoReveal?: boolean;
   botEngine?: BotEngine;
+  coachMode?: boolean;
   gameMode?: RoomGameMode;
   tournamentBaseMinutes?: number;
   squidConfig?: Partial<SquidGameConfig>;
@@ -467,6 +469,7 @@ function createCustomRoom(params: {
       {
         squidConfig: params.squidConfig,
         tournamentBaseDurationSec,
+        coachMode: Boolean(params.coachMode),
       },
     ),
     chatHistory: [],
@@ -700,6 +703,7 @@ function toRoomSummary(ctx: RoomContext): RoomSummary {
     tableName: ctx.tableName,
     playerCount: ctx.state.players.length,
     botEngine: ctx.state.botEngine ?? "gto",
+    coachMode: Boolean(ctx.state.coachMode),
     gameMode: ctx.state.gameMode ?? "cash",
     tournamentLevel: ctx.state.tournamentLevel ?? 1,
     phase: ctx.state.phase,
@@ -1297,6 +1301,15 @@ function pushRoomStateToClients(ctx: RoomContext): void {
       const view = sanitizeTableForPlayer(ctx.state, session.playerId);
       if (view.botEngine === "agent") {
         view.agentDebugEnabled = debugEnabled;
+      }
+      if (view.coachMode) {
+        const seated = ctx.state.players.find(
+          (p) => p.id === session.playerId,
+        );
+        view.myGtoCoach =
+          seated && !seated.isBot
+            ? computeGtoCoachAdvice(ctx.state, session.playerId)
+            : null;
       }
       sendJson(session.ws, {
         type: "table_state",
@@ -2096,6 +2109,7 @@ async function startServer() {
       allowRebuy,
       botAutoReveal,
       botEngine,
+      coachMode,
       gameMode,
       tournamentBaseMinutes,
       squidConfig,
@@ -2112,6 +2126,7 @@ async function startServer() {
       botAutoReveal:
         typeof botAutoReveal === "boolean" ? botAutoReveal : undefined,
       botEngine: botEngine === "agent" ? "agent" : "gto",
+      coachMode: typeof coachMode === "boolean" ? coachMode : undefined,
       gameMode: gameMode === "tournament" ? "tournament" : "cash",
       tournamentBaseMinutes:
         typeof tournamentBaseMinutes === "number"
@@ -2409,6 +2424,8 @@ async function startServer() {
                 ? msg.botAutoReveal
                 : undefined,
             botEngine: msg.botEngine === "agent" ? "agent" : "gto",
+            coachMode:
+              typeof msg.coachMode === "boolean" ? msg.coachMode : undefined,
             gameMode: msg.gameMode === "tournament" ? "tournament" : "cash",
             tournamentBaseMinutes:
               typeof msg.tournamentBaseMinutes === "number"
@@ -3195,6 +3212,28 @@ async function startServer() {
               message: res.error ?? "大小盲设置无效",
             });
             return;
+          }
+          broadcastRoomState(ctx);
+          broadcastRoomsList();
+          return;
+        }
+
+        if (msg.type === "toggle_coach_mode") {
+          if (!isRoomHost) {
+            sendJson(ws, {
+              type: "error",
+              message: "仅房主可修改教练模式设置",
+            });
+            return;
+          }
+          ctx.state.coachMode = Boolean(msg.enabled);
+          ctx.state.actionLog.unshift(
+            ctx.state.coachMode
+              ? "房主已开启教练模式：轮到你时显示当前 GTO 选项"
+              : "房主已关闭教练模式",
+          );
+          if (ctx.state.actionLog.length > 24) {
+            ctx.state.actionLog.length = 24;
           }
           broadcastRoomState(ctx);
           broadcastRoomsList();

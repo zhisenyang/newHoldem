@@ -49,6 +49,7 @@ interface BlindSettingsModalProps {
     resetCurrentRound?: boolean
   ) => void;
   onToggleBotAutoReveal?: (enabled: boolean) => void;
+  onToggleCoachMode?: (enabled: boolean) => void;
   onConfigureBotChat?: (
     params: BotChatConfigRequest
   ) => Promise<{ ok: boolean; error?: string; status?: BotChatStatus }>;
@@ -147,6 +148,7 @@ export function BlindSettingsModal({
   onSave,
   onSaveSquid,
   onToggleBotAutoReveal,
+  onToggleCoachMode,
   onConfigureBotChat,
   onClose,
 }: BlindSettingsModalProps) {
@@ -917,7 +919,56 @@ export function BlindSettingsModal({
 
         {/* Tab 2: Companion & Audio Settings */}
         {activeTab === 'companion' && (
-          <div className="max-h-[76vh] overflow-y-auto p-6 space-y-6">
+          <div className="chat-scroll max-h-[76vh] overflow-y-auto p-6 space-y-6">
+            {onToggleCoachMode && (
+              <section className="space-y-2.5">
+                <div className="flex items-baseline justify-between gap-2">
+                  <div className="text-xs font-medium text-[#D6DDD9]">
+                    GTO 教练模式
+                  </div>
+                  <span className="text-[11px] text-[#727E78]">
+                    {isHost ? '本桌全局生效' : '仅房主可修改'}
+                  </span>
+                </div>
+                <div className="rounded-lg border border-white/[0.07] bg-[#080A0C]">
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={Boolean(table.coachMode)}
+                    disabled={!isHost}
+                    data-testid="settings-coach-mode-toggle"
+                    onClick={() => onToggleCoachMode(!table.coachMode)}
+                    className="flex w-full items-center justify-between gap-3 px-3.5 py-2.5 text-left transition-colors hover:bg-white/[0.02] disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer"
+                  >
+                    <div>
+                      <div className="text-xs text-[#DCE2DF]">
+                        轮到自己时显示当前 GTO 选项
+                      </div>
+                      <div className="mt-0.5 text-[11px] text-[#727E78]">
+                        显示推荐动作、翻前混合频率与建议尺度（仅自己可见）
+                      </div>
+                    </div>
+                    <span
+                      aria-hidden="true"
+                      className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition-colors ${
+                        table.coachMode
+                          ? 'border-[#D4A853]/70 bg-[#D4A853]/26'
+                          : 'border-white/[0.12] bg-[#161B1D]'
+                      }`}
+                    >
+                      <span
+                        className={`inline-block h-3.5 w-3.5 rounded-full transition-transform ${
+                          table.coachMode
+                            ? 'translate-x-[17px] bg-[#F3DFAC]'
+                            : 'translate-x-[2px] bg-[#78847E]'
+                        }`}
+                      />
+                    </span>
+                  </button>
+                </div>
+              </section>
+            )}
+
             {/* Bot Gameplay Behavior */}
             {onToggleBotAutoReveal && (
               <section className="space-y-2.5">

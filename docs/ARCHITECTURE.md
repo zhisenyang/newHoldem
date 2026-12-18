@@ -139,3 +139,13 @@ Squid Game is an optional room-level bounty layer configurable when creating a r
 - **Engine hooks** (`pokerEngine.ts`): `startNewHand` syncs/opens squid rounds (`syncSquidRoundOnHandStart`); `finalizeHandReplayAndStats` awards squids to main-pot winners (or all winners by split rule), handles 7-2 bonus, settles zero-sum chip transfers when a round ends (single zero, pool exhausted, leave, manual reset), stores settlement/award/bubble data on the hand replay record, and keeps `squidNetChange`; `removePlayerFromTable` / `rebindPlayerIdInTable` settle or migrate player positions.
 - **AI & UI**: GTO bots read `computeSquidPlayerContext` for bubble desperation/hunter pressure; `botChat` comments on squid events; `SeatNode` shows 🦑 squid/泡沫 badges; `PokerTable` shows the squid HUD pill (click to configure), showdown award/settlement/7-2 banners and sound effects; `SquidConfigFields` provides live settlement simulation; `BlindSettingsModal` includes the rules + persistent settlement ledger.
 - **Persistence**: completed squid settlements are recorded idempotently in SQLite `squid_settlements` alongside hand history in one transaction, and reloaded into the default room's ledger; client reconnects and room summaries expose squid enabled/mode/bounty/multiplier.
+
+
+---
+
+## 7. Coach Mode (Live GTO Options)
+
+- **Room switch**: `coachMode` (default off), selectable at room creation or toggled by the host from table settings (`toggle_coach_mode` WS message); room summaries show a 教练 badge.
+- **Personalized advice**: `server/coachAdvice.ts` `computeGtoCoachAdvice(state, playerId)` reuses `evaluateGtoSpot` + `resolveGtoPosition` + `getAvailableActions`. It returns advice only when coach mode is on, the hand is active, it is that player's turn, and the player has two hole cards. Server enriches `table_state` per viewer (`ClientTableView.myGtoCoach`); opponents, bots and non-acting players never receive it, and no opponent hidden cards are used.
+- **Content**: recommended action + all legal GTO options. Preflop shows exact mixed-strategy frequencies (`raise/call|check/fold` from the GTO charts); postflop shows the deterministic seeded Monte Carlo solver recommendation (same spot gives identical advice across broadcasts), equity, pot odds, suggested sizing and legal raise range.
+- **UI**: `GtoCoachPanel` renders above ActionDock when coach mode is on (waiting hint off-turn, recommended option highlighted, frequency chips, sizing/rationale); TitleScreen has a creation checkbox, and table settings has a host-only toggle.

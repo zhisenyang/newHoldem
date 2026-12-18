@@ -91,6 +91,7 @@ export function createDeck(rng: () => number = Math.random): Card[] {
 export interface TableStateOptions {
   squidConfig?: Partial<SquidGameConfig>;
   tournamentBaseDurationSec?: number;
+  coachMode?: boolean;
 }
 
 export function createTableState(
@@ -116,6 +117,7 @@ export function createTableState(
   return {
     roomId,
     hostId: null,
+    coachMode: Boolean(options.coachMode),
     gameMode,
     tournamentLevel: 1,
     tournamentLevelStartedAt: null,
@@ -1886,6 +1888,7 @@ export function sanitizeTableForPlayer(state: TableState, viewerId: string): Cli
     roomId: state.roomId,
     hostId: state.hostId,
     botEngine: state.botEngine,
+    coachMode: Boolean(state.coachMode),
     gameMode: state.gameMode ?? 'cash',
     tournamentLevel: state.tournamentLevel ?? 1,
     tournamentLevelStartedAt: state.tournamentLevelStartedAt ?? null,
@@ -1927,6 +1930,7 @@ export function sanitizeTableForPlayer(state: TableState, viewerId: string): Cli
     },
     myAvailableActions: getAvailableActions(state, viewerId),
     myHandEvaluation,
+    myGtoCoach: null,
     squidGame: squidState,
   };
 }

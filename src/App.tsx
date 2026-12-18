@@ -919,6 +919,7 @@ export default function App() {
       gameMode?: RoomGameMode;
       tournamentBaseMinutes?: number;
       squidConfig?: Partial<SquidGameConfig>;
+      coachMode?: boolean;
     }): Promise<RoomSummary | null> => {
       try {
         const authToken = localStorage.getItem("velvet_holdem_auth_token");
@@ -1356,6 +1357,9 @@ export default function App() {
             }
             onToggleBotAutoReveal={(enabled) =>
               sendWs({ type: "toggle_bot_auto_reveal", enabled })
+            }
+            onToggleCoachMode={(enabled) =>
+              sendWs({ type: "toggle_coach_mode", enabled })
             }
             onAction={handleAction}
             onSendChat={(text) => sendWs({ type: "send_chat", text })}

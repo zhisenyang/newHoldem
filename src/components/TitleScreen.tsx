@@ -68,6 +68,7 @@ interface TitleScreenProps {
     gameMode?: RoomGameMode;
     tournamentBaseMinutes?: number;
     squidConfig?: Partial<SquidGameConfig>;
+    coachMode?: boolean;
   }) => Promise<RoomSummary | null>;
   onDeleteRoom: (roomId: string) => Promise<void> | void;
   onOpenPersonalCenter: (tab?: PersonalCenterTab) => void;
@@ -148,6 +149,7 @@ export function TitleScreen({
   const [squidConfig, setSquidConfig] = useState<SquidGameConfig>(() =>
     createDefaultSquidConfig(20)
   );
+  const [coachMode, setCoachMode] = useState<boolean>(false);
   const [creating, setCreating] = useState(false);
 
   const selectGameMode = (mode: RoomGameMode) => {
@@ -273,12 +275,14 @@ export function TitleScreen({
         squidConfig: squidConfig.enabled
           ? sanitizeSquidConfig(squidConfig, effectiveBb, squidConfig)
           : undefined,
+        coachMode,
       });
       if (created) {
         setNewTableName('');
         setAllowRebuy(gameMode !== 'tournament');
         setBotAutoReveal(false);
         setSquidConfig(createDefaultSquidConfig(20));
+        setCoachMode(false);
         setCreateOpen(false);
         openSeatModalForRoom(created.roomId, created.tableName);
       }
@@ -888,6 +892,35 @@ export function TitleScreen({
                 </div>
               )}
 
+              <label
+                htmlFor="create-coach-mode-checkbox"
+                className="flex items-start gap-2.5 rounded border border-white/[0.08] bg-[#080A0B]/70 px-3 py-2.5 cursor-pointer hover:border-white/[0.16] transition-colors select-none"
+              >
+                <input
+                  id="create-coach-mode-checkbox"
+                  data-testid="coach-mode-checkbox"
+                  type="checkbox"
+                  checked={coachMode}
+                  onChange={(e) => setCoachMode(e.target.checked)}
+                  className="mt-0.5 h-4 w-4 shrink-0 rounded border-white/25 bg-[#101416] accent-[#D4A853] cursor-pointer"
+                />
+                <span className="min-w-0 flex-1">
+                  <span className="flex items-center justify-between gap-2 text-xs font-medium text-[#E8EDE9]">
+                    <span>GTO 教练模式（显示当前 GTO 选项）</span>
+                    <span
+                      className={`text-[10px] font-semibold ${
+                        coachMode ? 'text-[#8CC9AA]' : 'text-[#7D8882]'
+                      }`}
+                    >
+                      {coachMode ? '已开启' : '未开启'}
+                    </span>
+                  </span>
+                  <span className="mt-0.5 block text-[11px] text-[#838D88]">
+                    开启后，轮到你行动时在操作区显示当前牌面的 GTO 动作选项、混合频率与建议尺度（仅自己可见）
+                  </span>
+                </span>
+              </label>
+
               {/* Multi-dimensional Squid Game Config */}
               <div className="rounded border border-white/[0.08] bg-[#080A0B]/70 p-3 space-y-3">
                 <label
@@ -1069,6 +1102,12 @@ export function TitleScreen({
                           <span className="text-[#F5E4B8] font-medium">
                             锦标赛{(room.tournamentLevel ?? 1) > 1 ? ` 第${room.tournamentLevel}级` : ''}
                           </span>
+                        </>
+                      )}
+                      {room.coachMode && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span className="text-[#8CC9AA] font-medium">教练</span>
                         </>
                       )}
                       {room.squidEnabled && (

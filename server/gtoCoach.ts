@@ -34,6 +34,8 @@ export interface GtoCoachRequest {
   opponentRead?: OpponentExploitRead | null;
   exploitPlan?: ExploitPlan | null;
   useLlm?: boolean;
+  /** Optional deterministic RNG for Monte Carlo equity (used by live Coach Mode). */
+  rng?: () => number;
 }
 
 export interface GtoCoachReport {
@@ -196,6 +198,7 @@ export function evaluateGtoSpot(
       opponentCount: opponents,
       villainTightness,
       iterations: 220,
+      rng: typeof raw.rng === 'function' ? raw.rng : undefined,
     }).toFixed(4)
   );
 

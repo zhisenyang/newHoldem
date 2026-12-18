@@ -54,6 +54,7 @@ import type {
 import type { AvatarImpactEvent, ImpactBubbleKind } from '../utils/avatarImpactFx';
 import { soundFx } from '../utils/soundFx';
 import { ActionDock } from './ActionDock';
+import { GtoCoachPanel } from './GtoCoachPanel';
 import {
   BlindSettingsModal,
   type BotChatConfigRequest,
@@ -112,6 +113,7 @@ interface PokerTableProps {
     resetCurrentRound?: boolean
   ) => void;
   onToggleBotAutoReveal?: (enabled: boolean) => void;
+  onToggleCoachMode?: (enabled: boolean) => void;
   onAction: (action: PlayerAction) => void;
   onSendChat: (text: string) => void;
   onRetryAgent?: (botId: string) => void;
@@ -171,6 +173,7 @@ export function PokerTable({
   onUpdateBlindSettings,
   onUpdateSquidSettings,
   onToggleBotAutoReveal,
+  onToggleCoachMode,
   onAction,
   onSendChat,
   onRetryAgent,
@@ -1688,6 +1691,13 @@ export function PokerTable({
             />
           )}
 
+          {table.coachMode && (
+            <GtoCoachPanel
+              advice={table.myGtoCoach}
+              isMyTurn={Boolean(table.myAvailableActions)}
+            />
+          )}
+
           <ActionDock
             available={table.myAvailableActions}
             pot={table.pot}
@@ -1744,6 +1754,7 @@ export function PokerTable({
         onSave={onUpdateBlindSettings}
         onSaveSquid={onUpdateSquidSettings}
         onToggleBotAutoReveal={onToggleBotAutoReveal}
+        onToggleCoachMode={onToggleCoachMode}
         onConfigureBotChat={onConfigureBotChat}
         onClose={() => setBlindModalOpen(false)}
       />
