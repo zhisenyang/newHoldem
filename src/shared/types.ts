@@ -469,11 +469,36 @@ export interface GtoCoachAdvice {
   sizing?: GtoCoachSizing | null;
 }
 
+export type AgentCoachStatus = 'idle' | 'thinking' | 'done' | 'error';
+export type AgentCoachTrigger = 'turn' | 'manual' | 'retry';
+
+export interface AgentCoachSuggestion {
+  action: CoachActionType;
+  label: string;
+  amount?: number;
+}
+
+export interface AgentCoachView {
+  requestId: string;
+  status: AgentCoachStatus;
+  trigger: AgentCoachTrigger;
+  handNumber: number;
+  street: StreetPhase;
+  turnKey: string;
+  startedAt: number;
+  endedAt?: number;
+  /** Non-thinking assistant text: the concise decision analysis shown to the player. */
+  text: string;
+  suggestion: AgentCoachSuggestion | null;
+  error?: string | null;
+}
+
 export interface TableState {
   roomId: string;
   hostId: string | null;
   botEngine?: BotEngine;
   coachMode?: boolean;
+  agentCoachMode?: boolean;
   gameMode?: RoomGameMode;
   tournamentLevel?: number;
   tournamentLevelStartedAt?: number | null;
@@ -554,6 +579,7 @@ export interface ClientTableView {
   hostId: string | null;
   botEngine?: BotEngine;
   coachMode?: boolean;
+  agentCoachMode?: boolean;
   gameMode?: RoomGameMode;
   agentDebugEnabled?: boolean;
   tournamentLevel?: number;
@@ -592,6 +618,7 @@ export interface ClientTableView {
   myAvailableActions: AvailableActions | null;
   myHandEvaluation: HandEvaluation | null;
   myGtoCoach: GtoCoachAdvice | null;
+  myAgentCoach: AgentCoachView | null;
   squidGame: SquidGameState;
 }
 
@@ -621,6 +648,7 @@ export interface RoomSummary {
   playerCount: number;
   botEngine?: BotEngine;
   coachMode?: boolean;
+  agentCoachMode?: boolean;
   gameMode?: RoomGameMode;
   tournamentLevel?: number;
   phase: StreetPhase;
@@ -665,6 +693,7 @@ export interface PlayerNudgeEvent {
 // Agent decision traces (debug mode)
 export type AgentTrigger =
   | 'turn'
+  | 'manual'
   | 'mention'
   | 'nudge'
   | 'showdown'
@@ -698,6 +727,8 @@ export interface AgentDecisionTrace {
   roomId: string;
   botId: string;
   botName: string;
+  /** 'playerCoach' = player-side soul agent (灵魂搭档); omitted = table Agent bot. */
+  kind?: 'agent' | 'playerCoach';
   trigger: AgentTrigger;
   handNumber: number;
   street: StreetPhase;
@@ -709,6 +740,10 @@ export interface AgentDecisionTrace {
   holeCards?: string;
   events: AgentTraceEvent[];
   finalAction?: PlayerAction;
+  /** Last non-empty assistant reply text (shown prominently in debug drawer). */
+  finalText?: string;
+  /** Human-readable final suggestion label for player-coach traces. */
+  finalLabel?: string;
   error?: string;
   usage?: AgentTraceUsage;
 }
@@ -745,6 +780,7 @@ export type ClientWsMessage =
       botAutoReveal?: boolean;
       botEngine?: BotEngine;
       coachMode?: boolean;
+      agentCoachMode?: boolean;
       gameMode?: RoomGameMode;
       tournamentBaseMinutes?: number;
       squidConfig?: Partial<SquidGameConfig>;
@@ -758,6 +794,8 @@ export type ClientWsMessage =
   | { type: 'toggle_auto_next'; enabled: boolean }
   | { type: 'toggle_bot_auto_reveal'; enabled: boolean }
   | { type: 'toggle_coach_mode'; enabled: boolean }
+  | { type: 'toggle_agent_coach_mode'; enabled: boolean }
+  | { type: 'agent_coach_request' }
   | { type: 'add_bot' }
   | { type: 'fill_bots'; targetCount?: number }
   | { type: 'remove_bot'; botId: string }
@@ -805,6 +843,19 @@ export type ServerWsMessage =
       type: 'agent_debug_trace_done';
       roomId: string;
       trace: AgentDecisionTrace;
+    }
+  | {
+      type: 'agent_coach_update';
+      roomId: string;
+      playerId: string;
+      coach: AgentCoachView | null;
+    }
+  | {
+      type: 'agent_coach_text';
+      roomId: string;
+      playerId: string;
+      requestId: string;
+      delta: string;
     }
   | { type: 'error'; message: string }
   | { type: 'pong' };

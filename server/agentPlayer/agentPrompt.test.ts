@@ -91,8 +91,9 @@ test('buildAgentPrompt preserves incremental event order and legal action ranges
   assert.ok(prompt.includes('call（跟注）'));
   assert.ok(prompt.includes('all_in（全下）'));
   assert.ok(prompt.includes('现在轮到你行动'));
-  assert.ok(prompt.includes('直接调用 poker_action'));
-  assert.ok(prompt.includes('table_chat 完全可选'));
+  assert.ok(prompt.includes('请调用 poker_action 提交一个合法动作'));
+  assert.ok(prompt.includes('不会立刻结束'));
+  assert.ok(prompt.includes('次数不限'));
   assert.ok(prompt.includes('amount 表示你行动后在本街的累计下注总额'));
 });
 
@@ -112,7 +113,7 @@ test('buildAgentPrompt for off-turn reactions forbids poker_action and includes 
   assert.ok(prompt.includes('现在不是你的行动回合'));
   assert.ok(prompt.includes('不要调用 poker_action'));
   assert.ok(prompt.includes('发言是可选的'));
-  assert.ok(prompt.includes('最多调用 1 次 table_chat'));
+  assert.ok(prompt.includes('次数不限'));
   assert.ok(prompt.includes('提及任何底牌'));
 });
 

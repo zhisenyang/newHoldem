@@ -183,7 +183,7 @@ function createPlayerHarness(
   };
 }
 
-test('AgentPlayer: table_chat x2 then poker_action executes action and ends turn', async () => {
+test('AgentPlayer: poker_action applies without ending turn; final reply completes it', async () => {
   const state = createGame();
   const faux = createFaux();
   const harness = createPlayerHarness(state, faux);
@@ -192,6 +192,7 @@ test('AgentPlayer: table_chat x2 then poker_action executes action and ends turn
       toolMsg('table_chat', { text: '先聊一句' }),
       toolMsg('table_chat', { text: '再聊一句' }),
       toolMsg('poker_action', { action: 'call' }),
+      textMsg('这手跟注，先看看翻牌。'),
     ]);
     harness.player.onTurn(computeAgentTurnKey(state, 'bot1'));
     await harness.player.waitForIdle();
@@ -210,7 +211,39 @@ test('AgentPlayer: table_chat x2 then poker_action executes action and ends turn
         (a) => a.playerId === 'bot1' && a.actionType === 'call',
       ),
     );
-    assert.equal(faux.state.callCount, 3);
+    assert.equal(faux.state.callCount, 4);
+  } finally {
+    harness.player.dispose();
+    faux.unregister();
+  }
+});
+
+test('AgentPlayer: can chat arbitrarily after action before final reply', async () => {
+  const state = createGame();
+  const faux = createFaux();
+  const harness = createPlayerHarness(state, faux);
+  try {
+    faux.setResponses([
+      toolMsg('poker_action', { action: 'call' }),
+      toolMsg('table_chat', { text: '跟了' }),
+      toolMsg('table_chat', { text: '来看看牌' }),
+      toolMsg('table_chat', { text: '别偷鸡' }),
+      toolMsg('table_chat', { text: '我盯着你' }),
+      toolMsg('table_chat', { text: '来吧' }),
+      textMsg('好了，翻牌见。'),
+    ]);
+    harness.player.onTurn(computeAgentTurnKey(state, 'bot1'));
+    await harness.player.waitForIdle();
+
+    assert.deepEqual(harness.applied, [{ type: 'call' }]);
+    assert.deepEqual(
+      harness.chats.map((c) => c.text),
+      ['跟了', '来看看牌', '别偷鸡', '我盯着你', '来吧'],
+    );
+    assert.equal(faux.state.callCount, 7);
+    const bot = state.players.find((p) => p.id === 'bot1')!;
+    assert.equal(bot.agentStatus, 'idle');
+    assert.equal(state.currentTurnPlayerId, 'human1');
   } finally {
     harness.player.dispose();
     faux.unregister();
@@ -228,6 +261,7 @@ test('AgentPlayer: text-only replies get 3 reminders then error stops the hand; 
       textMsg('再等等'),
       textMsg('嗯……'),
       toolMsg('poker_action', { action: 'call' }),
+      textMsg('好，我跟注。'),
     ]);
     const actionsBefore = state.currentHandActions.length;
     harness.player.onTurn(computeAgentTurnKey(state, 'bot1'));
@@ -250,7 +284,7 @@ test('AgentPlayer: text-only replies get 3 reminders then error stops the hand; 
     assert.equal(bot.agentStatus, 'idle');
     assert.equal(bot.agentError, null);
     assert.equal(state.currentTurnPlayerId, 'human1');
-    assert.equal(faux.state.callCount, 5);
+    assert.equal(faux.state.callCount, 6);
   } finally {
     harness.player.dispose();
     faux.unregister();
@@ -280,6 +314,7 @@ test('AgentPlayer: off-turn reaction can chat but poker_action is rejected', asy
       toolMsg('table_chat', { text: '我在呢' }),
       textMsg('先不说了'),
       toolMsg('poker_action', { action: 'fold' }),
+      textMsg('那我不说了'),
     ]);
     harness.player.enqueueReaction('mention', '玩家「人类玩家」提到了你');
     await harness.player.waitForIdle();
@@ -308,7 +343,7 @@ test('AgentPlayer: off-turn reaction can chat but poker_action is rejected', asy
       const data = toolResult.data as { isError?: boolean };
       assert.equal(data.isError, true);
     }
-    assert.equal(faux.state.callCount, 3);
+    assert.equal(faux.state.callCount, 4);
   } finally {
     harness.player.dispose();
     store.dispose();
@@ -412,6 +447,7 @@ test('AgentPlayer: turn task takes priority over in-flight reaction and drops qu
           fauxToolCall('poker_action', { action: 'call' }),
         );
       },
+      fauxAssistantMessage(fauxText('跟注，开始打。')),
     ];
     faux.setResponses(responses);
 
@@ -427,7 +463,7 @@ test('AgentPlayer: turn task takes priority over in-flight reaction and drops qu
     gate.resolve();
     await harness.player.waitForIdle();
 
-    assert.equal(faux.state.callCount, 2);
+    assert.equal(faux.state.callCount, 3);
     assert.equal(calls.length, 2);
     assert.ok(calls[0].includes('玩家提到你'));
     assert.ok(calls[1].includes('现在轮到你行动'));
@@ -452,6 +488,7 @@ test('AgentPlayer: AGENT_MAX_THINK_MS timeout pauses the turn and retry recovers
         return fauxAssistantMessage(fauxText('太晚了'));
       },
       fauxAssistantMessage(fauxToolCall('poker_action', { action: 'call' })),
+      fauxAssistantMessage(fauxText('跟注。')),
     ];
     faux.setResponses(responses);
     harness.player.onTurn(computeAgentTurnKey(state, 'bot1'));
@@ -469,7 +506,7 @@ test('AgentPlayer: AGENT_MAX_THINK_MS timeout pauses the turn and retry recovers
     assert.deepEqual(harness.applied, [{ type: 'call' }]);
     assert.equal(bot.agentStatus, 'idle');
     assert.equal(bot.agentError, null);
-    assert.equal(faux.state.callCount, 2);
+    assert.equal(faux.state.callCount, 3);
   } finally {
     harness.player.dispose();
     faux.unregister();
@@ -498,6 +535,7 @@ test('AgentPlayer: debug trace is complete and persisted as JSONL', async () => 
         fauxText('这手牌跟一下'),
         fauxToolCall('poker_action', { action: 'call' }),
       ]),
+      fauxAssistantMessage(fauxText('跟注后看翻牌，别急着做大底池。')),
     ]);
     harness.player.onTurn(computeAgentTurnKey(state, 'bot1'));
     await harness.player.waitForIdle();
@@ -513,6 +551,8 @@ test('AgentPlayer: debug trace is complete and persisted as JSONL', async () => 
     assert.ok(trace.holeCards);
     assert.ok(trace.endedAt);
     assert.deepEqual(trace.finalAction, { type: 'call' });
+    assert.equal(trace.finalText, '跟注后看翻牌，别急着做大底池。');
+    assert.equal(faux.state.callCount, 2);
 
     const kinds = trace.events.map((event) => event.kind);
     for (const kind of [
@@ -552,8 +592,9 @@ test('AgentPlayer: debug trace is complete and persisted as JSONL', async () => 
     assert.ok(fs.existsSync(file));
     const lines = fs.readFileSync(file, 'utf8').trim().split('\n');
     assert.ok(lines.length >= 1);
-    const parsed = JSON.parse(lines[0]) as { id: string };
+    const parsed = JSON.parse(lines[0]) as { id: string; finalText?: string };
     assert.equal(parsed.id, trace.id);
+    assert.equal(parsed.finalText, '跟注后看翻牌，别急着做大底池。');
   } finally {
     harness.player.dispose();
     store.dispose();

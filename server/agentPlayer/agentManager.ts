@@ -34,6 +34,8 @@ export interface AgentManagerOptions {
   sendChat: (botId: string, text: string) => ChatMessage;
   onStatusChange?: () => void;
   debugEmit?: (message: ServerWsMessage) => void;
+  /** Shared per-room debug store (owned by room, not disposed here). */
+  debugStore?: AgentDebugStore | null;
   dataDir?: string | null;
   runtimeProvider?: AgentRuntimeProvider;
   configOverride?: Partial<AgentBotConfig>;
@@ -62,6 +64,7 @@ export class AgentManager {
   private readonly now: () => number;
   private readonly debugEnabled: boolean;
   private readonly debugStore: AgentDebugStore;
+  private readonly ownsDebugStore: boolean;
   private readonly runtimeProvider: AgentRuntimeProvider;
   private readonly players = new Map<string, AgentPlayer>();
   private readonly snapshot: SyncSnapshot;
@@ -99,16 +102,19 @@ export class AgentManager {
       this.runtimeProvider = () => resolveAgentRuntime(mergedConfig);
     }
 
-    this.debugStore = new AgentDebugStore({
-      roomId: options.roomId,
-      dataDir: this.debugEnabled ? (options.dataDir ?? null) : null,
-      now: this.now,
-      maxTraces: options.storeOptions?.maxTraces,
-      streamFlushMs: options.storeOptions?.streamFlushMs,
-      liveEmit: (message) => {
-        if (!this.disposed) options.debugEmit?.(message);
-      },
-    });
+    this.ownsDebugStore = !options.debugStore;
+    this.debugStore =
+      options.debugStore ??
+      new AgentDebugStore({
+        roomId: options.roomId,
+        dataDir: this.debugEnabled ? (options.dataDir ?? null) : null,
+        now: this.now,
+        maxTraces: options.storeOptions?.maxTraces,
+        streamFlushMs: options.storeOptions?.streamFlushMs,
+        liveEmit: (message) => {
+          if (!this.disposed) options.debugEmit?.(message);
+        },
+      });
 
     const initialState = this.getState();
     this.snapshot = {
@@ -168,7 +174,9 @@ export class AgentManager {
       player.dispose();
     }
     this.players.clear();
-    this.debugStore.dispose();
+    if (this.ownsDebugStore) {
+      this.debugStore.dispose();
+    }
   }
 
   onTurn(botId: string): void {

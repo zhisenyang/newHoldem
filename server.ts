@@ -12,7 +12,13 @@ import {
   isAgentDebugEnabled,
   validateAgentBotStartup,
 } from "./server/agentPlayer/agentConfig";
+import { AgentDebugStore } from "./server/agentPlayer/agentDebugStore";
 import { AgentManager } from "./server/agentPlayer/agentManager";
+import {
+  formatHoleCardsKey,
+  getPositionInfo,
+} from "./server/agentPlayer/agentPrompt";
+import { PlayerCoachManager } from "./server/playerCoach/playerCoachManager";
 import {
   normalizeAgentTurnDeadline,
   shouldTurnWatchdogAct,
@@ -198,6 +204,8 @@ interface RoomContext {
   opponentProfiler: SessionOpponentProfiler;
   agentManager: AgentManager | null;
   agentDebugSubscribers: Set<WebSocket>;
+  agentDebugStore: AgentDebugStore | null;
+  playerCoachManager: PlayerCoachManager | null;
 }
 
 interface ClientSession {
@@ -346,6 +354,8 @@ function ensureDefaultClubRoom(): RoomContext {
       opponentProfiler: new SessionOpponentProfiler(),
       agentManager: null,
       agentDebugSubscribers: new Set(),
+      agentDebugStore: null,
+      playerCoachManager: null,
     };
     ctx.state.botEngine = "gto";
     const savedSettlements = sharedDb.getRoomSquidSettlements("CLUB01", 20);
@@ -371,6 +381,7 @@ function createCustomRoom(params: {
   botAutoReveal?: boolean;
   botEngine?: BotEngine;
   coachMode?: boolean;
+  agentCoachMode?: boolean;
   gameMode?: RoomGameMode;
   tournamentBaseMinutes?: number;
   squidConfig?: Partial<SquidGameConfig>;
@@ -470,6 +481,7 @@ function createCustomRoom(params: {
         squidConfig: params.squidConfig,
         tournamentBaseDurationSec,
         coachMode: Boolean(params.coachMode),
+        agentCoachMode: Boolean(params.agentCoachMode),
       },
     ),
     chatHistory: [],
@@ -493,18 +505,41 @@ function createCustomRoom(params: {
     opponentProfiler: new SessionOpponentProfiler(),
     agentManager: null,
     agentDebugSubscribers: new Set(),
+    agentDebugStore: null,
+    playerCoachManager: null,
   };
   ctx.state.botEngine = botEngine;
   rooms.set(id, ctx);
   if (botEngine === "agent") {
     ctx.agentManager = createAgentManagerForContext(ctx);
   }
+  if (params.agentCoachMode) {
+    ensurePlayerCoachManager(ctx);
+  }
   return { ok: true, ctx };
+}
+
+function ensureRoomAgentDebugStore(ctx: RoomContext): AgentDebugStore | null {
+  if (!isAgentDebugEnabled()) return null;
+  if (ctx.agentDebugStore) return ctx.agentDebugStore;
+  const dataDirRaw = (process.env.DATA_DIR ?? "./data").trim() || "./data";
+  const store = new AgentDebugStore({
+    roomId: ctx.state.roomId,
+    dataDir: dataDirRaw,
+    liveEmit: (message) => {
+      for (const ws of ctx.agentDebugSubscribers) {
+        sendJson(ws, message);
+      }
+    },
+  });
+  ctx.agentDebugStore = store;
+  return store;
 }
 
 function createAgentManagerForContext(ctx: RoomContext): AgentManager {
   const debugEnabled = isAgentDebugEnabled();
   const dataDirRaw = (process.env.DATA_DIR ?? "./data").trim() || "./data";
+  const debugStore = ensureRoomAgentDebugStore(ctx);
   return new AgentManager({
     roomId: ctx.state.roomId,
     getState: () => ctx.state,
@@ -577,6 +612,7 @@ function createAgentManagerForContext(ctx: RoomContext): AgentManager {
       normalizeAgentTurnDeadline(ctx.state);
       pushRoomStateToClients(ctx);
     },
+    debugStore: debugStore ?? undefined,
     debugEmit: (message) => {
       for (const ws of ctx.agentDebugSubscribers) {
         sendJson(ws, message);
@@ -584,6 +620,53 @@ function createAgentManagerForContext(ctx: RoomContext): AgentManager {
     },
     dataDir: debugEnabled ? dataDirRaw : null,
   });
+}
+
+function sendToPlayerInRoom(
+  ctx: RoomContext,
+  playerId: string,
+  payload: ServerWsMessage,
+): void {
+  for (const session of sessions.values()) {
+    if (
+      session.roomId === ctx.state.roomId &&
+      session.playerId === playerId
+    ) {
+      sendJson(session.ws, payload);
+    }
+  }
+}
+
+function ensurePlayerCoachManager(ctx: RoomContext): PlayerCoachManager | null {
+  if (!ctx.state.agentCoachMode) return null;
+  if (ctx.playerCoachManager) return ctx.playerCoachManager;
+  const debugStore = ensureRoomAgentDebugStore(ctx);
+  const manager = new PlayerCoachManager({
+    roomId: ctx.state.roomId,
+    getState: () => ctx.state,
+    debugStore,
+    onUpdate: (playerId, coach) => {
+      if (!rooms.has(ctx.state.roomId)) return;
+      sendToPlayerInRoom(ctx, playerId, {
+        type: "agent_coach_update",
+        roomId: ctx.state.roomId,
+        playerId,
+        coach,
+      });
+    },
+    onTextDelta: (playerId, requestId, delta) => {
+      if (!rooms.has(ctx.state.roomId)) return;
+      sendToPlayerInRoom(ctx, playerId, {
+        type: "agent_coach_text",
+        roomId: ctx.state.roomId,
+        playerId,
+        requestId,
+        delta,
+      });
+    },
+  });
+  ctx.playerCoachManager = manager;
+  return manager;
 }
 
 function getOrCreateRoom(roomId: string): RoomContext | null {
@@ -647,6 +730,14 @@ function clearRoomTimers(ctx: RoomContext): void {
     ctx.agentManager.disposeAll();
     ctx.agentManager = null;
   }
+  if (ctx.playerCoachManager) {
+    ctx.playerCoachManager.disposeAll();
+    ctx.playerCoachManager = null;
+  }
+  if (ctx.agentDebugStore) {
+    ctx.agentDebugStore.dispose();
+    ctx.agentDebugStore = null;
+  }
   ctx.agentDebugSubscribers.clear();
 }
 
@@ -704,6 +795,7 @@ function toRoomSummary(ctx: RoomContext): RoomSummary {
     playerCount: ctx.state.players.length,
     botEngine: ctx.state.botEngine ?? "gto",
     coachMode: Boolean(ctx.state.coachMode),
+    agentCoachMode: Boolean(ctx.state.agentCoachMode),
     gameMode: ctx.state.gameMode ?? "cash",
     tournamentLevel: ctx.state.tournamentLevel ?? 1,
     phase: ctx.state.phase,
@@ -1295,13 +1387,13 @@ function recordShowdownIfNeeded(ctx: RoomContext): void {
 
 function pushRoomStateToClients(ctx: RoomContext): void {
   normalizeAgentTurnDeadline(ctx.state);
-  const debugEnabled = ctx.agentManager?.isDebugEnabled() ?? false;
+  const debugEnabled =
+    isAgentDebugEnabled() &&
+    Boolean(ctx.agentDebugStore || ctx.agentManager?.isDebugEnabled());
   for (const session of sessions.values()) {
     if (session.roomId === ctx.state.roomId && session.playerId) {
       const view = sanitizeTableForPlayer(ctx.state, session.playerId);
-      if (view.botEngine === "agent") {
-        view.agentDebugEnabled = debugEnabled;
-      }
+      view.agentDebugEnabled = debugEnabled;
       if (view.coachMode) {
         const seated = ctx.state.players.find(
           (p) => p.id === session.playerId,
@@ -1310,6 +1402,12 @@ function pushRoomStateToClients(ctx: RoomContext): void {
           seated && !seated.isBot
             ? computeGtoCoachAdvice(ctx.state, session.playerId)
             : null;
+      }
+      if (view.agentCoachMode) {
+        const manager = ctx.playerCoachManager ?? ensurePlayerCoachManager(ctx);
+        view.myAgentCoach = manager?.getView(session.playerId) ?? null;
+      } else {
+        view.myAgentCoach = null;
       }
       sendJson(session.ws, {
         type: "table_state",
@@ -1342,6 +1440,7 @@ function broadcastRoomState(ctx: RoomContext): void {
 
   ctx.agentManager?.syncTableState(state);
   pushRoomStateToClients(ctx);
+  ctx.playerCoachManager?.syncTableState(state);
 
   scheduleAllInStepIfNeeded(ctx);
   scheduleAutoNextHandIfNeeded(ctx);
@@ -2110,6 +2209,7 @@ async function startServer() {
       botAutoReveal,
       botEngine,
       coachMode,
+      agentCoachMode,
       gameMode,
       tournamentBaseMinutes,
       squidConfig,
@@ -2127,6 +2227,8 @@ async function startServer() {
         typeof botAutoReveal === "boolean" ? botAutoReveal : undefined,
       botEngine: botEngine === "agent" ? "agent" : "gto",
       coachMode: typeof coachMode === "boolean" ? coachMode : undefined,
+      agentCoachMode:
+        typeof agentCoachMode === "boolean" ? agentCoachMode : undefined,
       gameMode: gameMode === "tournament" ? "tournament" : "cash",
       tournamentBaseMinutes:
         typeof tournamentBaseMinutes === "number"
@@ -2426,6 +2528,10 @@ async function startServer() {
             botEngine: msg.botEngine === "agent" ? "agent" : "gto",
             coachMode:
               typeof msg.coachMode === "boolean" ? msg.coachMode : undefined,
+            agentCoachMode:
+              typeof msg.agentCoachMode === "boolean"
+                ? msg.agentCoachMode
+                : undefined,
             gameMode: msg.gameMode === "tournament" ? "tournament" : "cash",
             tournamentBaseMinutes:
               typeof msg.tournamentBaseMinutes === "number"
@@ -2893,14 +2999,23 @@ async function startServer() {
         if (msg.type === "agent_debug_subscribe") {
           if (typeof msg.enabled !== "boolean") return;
           const wantsEnabled = msg.enabled;
-          const debugEnabled = Boolean(ctx.agentManager?.isDebugEnabled());
-          if (wantsEnabled && debugEnabled && ctx.agentManager) {
+          const debugEnabled =
+            Boolean(ctx.agentDebugStore) ||
+            Boolean(ctx.agentManager?.isDebugEnabled()) ||
+            Boolean(ctx.playerCoachManager?.isDebugEnabled());
+          if (wantsEnabled && debugEnabled) {
             ctx.agentDebugSubscribers.add(ws);
+            const traces = ctx.agentDebugStore
+              ? ctx.agentDebugStore.getTraces()
+              : [
+                  ...(ctx.agentManager?.getDebugTraces() ?? []),
+                  ...(ctx.playerCoachManager?.getDebugTraces() ?? []),
+                ].sort((a, b) => a.startedAt - b.startedAt);
             sendJson(ws, {
               type: "agent_debug_snapshot",
               roomId: ctx.state.roomId,
               enabled: true,
-              traces: ctx.agentManager.getDebugTraces(),
+              traces,
             });
           } else {
             ctx.agentDebugSubscribers.delete(ws);
@@ -3215,6 +3330,61 @@ async function startServer() {
           }
           broadcastRoomState(ctx);
           broadcastRoomsList();
+          return;
+        }
+
+        if (msg.type === "toggle_agent_coach_mode") {
+          if (!isRoomHost) {
+            sendJson(ws, {
+              type: "error",
+              message: "仅房主可修改灵魂搭档模式设置",
+            });
+            return;
+          }
+          const enabled = Boolean(msg.enabled);
+          ctx.state.agentCoachMode = enabled;
+          ctx.state.actionLog.unshift(
+            enabled
+              ? "房主已开启灵魂搭档模式：真人轮到时由玩家侧 Agent 给出中文建议"
+              : "房主已关闭灵魂搭档模式",
+          );
+          if (ctx.state.actionLog.length > 24) {
+            ctx.state.actionLog.length = 24;
+          }
+          if (enabled) {
+            ensurePlayerCoachManager(ctx);
+          } else if (ctx.playerCoachManager) {
+            ctx.playerCoachManager.disposeAll();
+            ctx.playerCoachManager = null;
+          }
+          broadcastRoomState(ctx);
+          broadcastRoomsList();
+          return;
+        }
+
+        if (msg.type === "agent_coach_request") {
+          if (!ctx.state.agentCoachMode) {
+            sendJson(ws, {
+              type: "error",
+              message: "当前牌桌未开启灵魂搭档模式",
+            });
+            return;
+          }
+          const seated = ctx.state.players.find(
+            (p) => p.id === session.playerId && !p.isBot,
+          );
+          if (!seated) {
+            sendJson(ws, { type: "error", message: "仅真人玩家可使用灵魂搭档" });
+            return;
+          }
+          const manager = ensurePlayerCoachManager(ctx);
+          const res = manager?.requestManual(seated.id);
+          if (!res || !res.ok) {
+            sendJson(ws, {
+              type: "error",
+              message: res?.error ?? "灵魂搭档暂时无法分析",
+            });
+          }
           return;
         }
 

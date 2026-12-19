@@ -115,7 +115,7 @@ test('validateAgentPokerAction rejects illegal amounts, wrong turn, and stale ha
   if (!staleHand.ok) assert.match(staleHand.error, /手牌已变化/);
 });
 
-test('createAgentTools poker_action returns terminate on success and throws on bridge failure', async () => {
+test('createAgentTools poker_action does not terminate the turn and throws on bridge failure', async () => {
   const submitted: unknown[] = [];
   let fail = false;
   const bridge: AgentToolBridge = {
@@ -136,12 +136,12 @@ test('createAgentTools poker_action returns terminate on success and throws on b
     action: 'call',
     amount: undefined,
   });
-  assert.equal(result.terminate, true);
+  assert.equal(result.terminate, undefined);
   assert.deepEqual(submitted[0], { action: 'call', amount: undefined });
   assert.equal(result.details.appliedAction.type, 'call');
   assert.match(
     (result.content[0] as { text: string }).text,
-    /已执行：跟注 5/,
+    /已执行：跟注 5.*最终回复/s,
   );
 
   fail = true;
@@ -206,4 +206,11 @@ test('chat limiter caps messages per activation and enforces 1.2s spacing', asyn
   assert.deepEqual(nextActivation, { ok: true });
   assert.equal(sleeps.length, 3);
   assert.equal(sleeps[2], 700);
+});
+
+test('chat limiter defaults to unlimited messages with no spacing', async () => {
+  const limiter = createChatLimiter({ now: () => 1_000_000 });
+  for (let i = 0; i < 12; i++) {
+    assert.deepEqual(await limiter.acquire(), { ok: true });
+  }
 });

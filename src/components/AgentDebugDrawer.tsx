@@ -18,6 +18,7 @@ interface AgentDebugDrawerProps {
 
 const TRIGGER_LABEL: Record<AgentDecisionTrace['trigger'], string> = {
   turn: '行动回合',
+  manual: '手动请求',
   retry: '重试',
   mention: '被 @',
   nudge: '被敲桌',
@@ -72,7 +73,7 @@ function buildEventText(event: AgentTraceEvent): { text: string; tone: string } 
     }
     case 'action':
       return {
-        text: `最终动作：${String(data?.label ?? JSON.stringify(data?.action ?? ''))}`,
+        text: `${data?.playerCoach ? '建议动作' : '最终动作'}：${String(data?.label ?? JSON.stringify(data?.action ?? ''))}`,
         tone: 'text-[#F5E4B8]',
       };
     case 'error':
@@ -90,6 +91,34 @@ function buildEventText(event: AgentTraceEvent): { text: string; tone: string } 
     default:
       return { text: `${event.kind}: ${JSON.stringify(event.data)}`, tone: 'text-[#9AA5A0]' };
   }
+}
+
+function mergeConsecutiveTextEvents(events: AgentTraceEvent[]): AgentTraceEvent[] {
+  const merged: AgentTraceEvent[] = [];
+  for (const event of events) {
+    const last = merged[merged.length - 1];
+    if (event.kind === 'text' && last?.kind === 'text') {
+      const prevData =
+        last.data && typeof last.data === 'object'
+          ? (last.data as Record<string, unknown>)
+          : {};
+      const nextData =
+        event.data && typeof event.data === 'object'
+          ? (event.data as Record<string, unknown>)
+          : {};
+      const prevText =
+        typeof prevData.text === 'string' ? prevData.text : '';
+      const nextText =
+        typeof nextData.text === 'string' ? nextData.text : '';
+      merged[merged.length - 1] = {
+        ...last,
+        data: { ...prevData, ...nextData, text: prevText + nextText },
+      };
+      continue;
+    }
+    merged.push(event);
+  }
+  return merged;
 }
 
 function formatJson(value: unknown): string {
@@ -117,15 +146,25 @@ export function AgentDebugDrawer({
   const [selectedTraceId, setSelectedTraceId] = useState<string | null>(null);
 
   const agents = useMemo(() => {
-    const map = new Map<string, { id: string; name: string }>();
+    const map = new Map<
+      string,
+      { id: string; name: string; kind: 'agent' | 'playerCoach' }
+    >();
     for (const trace of traces) {
-      if (!map.has(trace.botId)) {
-        map.set(trace.botId, { id: trace.botId, name: trace.botName });
+      const existing = map.get(trace.botId);
+      if (!existing) {
+        map.set(trace.botId, {
+          id: trace.botId,
+          name: trace.botName,
+          kind: trace.kind === 'playerCoach' ? 'playerCoach' : 'agent',
+        });
+      } else if (trace.kind === 'playerCoach') {
+        existing.kind = 'playerCoach';
       }
     }
     for (const player of players) {
       if (player.isAgent && !map.has(player.id)) {
-        map.set(player.id, { id: player.id, name: player.name });
+        map.set(player.id, { id: player.id, name: player.name, kind: 'agent' });
       }
     }
     return [...map.values()];
@@ -176,8 +215,11 @@ export function AgentDebugDrawer({
 
   const timelineEvents = useMemo(() => {
     if (!selectedTrace) return [];
-    // Thinking stream has its own section above; keep the timeline compact.
-    return selectedTrace.events.filter((event) => event.kind !== 'thinking');
+    // Thinking stream has its own section above; consecutive text chunks are
+    // merged into one timeline entry so streamed replies read as one message.
+    return mergeConsecutiveTextEvents(
+      selectedTrace.events.filter((event) => event.kind !== 'thinking'),
+    );
   }, [selectedTrace]);
 
   const handleExport = () => {
@@ -215,7 +257,7 @@ export function AgentDebugDrawer({
             <div className="min-w-0">
               <h2 className="truncate text-sm font-semibold text-[#F5F2EB]">Agent 调试面板</h2>
               <p className="truncate text-[11px] text-[#7D8883]">
-                房间 {roomId || '—'} · {enabled ? '实时追踪中（含底牌与思考过程）' : '未启用 AGENT_DEBUG'}
+                房间 {roomId || '—'} · {enabled ? '实时追踪中：Agent 牌手 / 灵魂搭档（含底牌与思考过程）' : '未启用 AGENT_DEBUG'}
               </p>
             </div>
           </div>
@@ -260,9 +302,19 @@ export function AgentDebugDrawer({
                 </div>
                 <div className="hide-scrollbar flex gap-1 overflow-x-auto pb-0.5 md:flex-col md:overflow-visible md:pb-0">
                   {agents.map((agent) => {
-                    const status =
-                      players.find((p) => p.id === agent.id)?.agentStatus ??
-                      'idle';
+                    const player = players.find((p) => p.id === agent.id);
+                    const isCoach = agent.kind === 'playerCoach';
+                    const runningCoach = traces.some(
+                      (t) =>
+                        t.botId === agent.id &&
+                        t.kind === 'playerCoach' &&
+                        !t.endedAt,
+                    );
+                    const status = isCoach
+                      ? runningCoach
+                        ? 'thinking'
+                        : 'idle'
+                      : (player?.agentStatus ?? 'idle');
                     const active = agent.id === effectiveBotId;
                     return (
                       <button
@@ -289,11 +341,15 @@ export function AgentDebugDrawer({
                                   : 'text-[#7D8883]'
                             }`}
                           >
-                            {status === 'thinking'
-                              ? '思考中'
-                              : status === 'error'
-                                ? '出错'
-                                : '空闲'}
+                            {isCoach
+                              ? status === 'thinking'
+                                ? '灵魂搭档 · 思考中'
+                                : '灵魂搭档'
+                              : status === 'thinking'
+                                ? '思考中'
+                                : status === 'error'
+                                  ? '出错'
+                                  : '空闲'}
                           </span>
                         </span>
                         <span
@@ -355,6 +411,10 @@ export function AgentDebugDrawer({
                             <span className="text-[#E8CF96]">思考中…</span>
                           ) : trace.error ? (
                             <span className="text-[#FCA5A5]">错误：{trace.error}</span>
+                          ) : trace.finalLabel ? (
+                            <span className="text-[#8CC9AA]">
+                              建议：{trace.finalLabel}
+                            </span>
                           ) : trace.finalAction ? (
                             <span className="text-[#8CC9AA]">
                               {trace.finalAction.type}
@@ -385,6 +445,11 @@ export function AgentDebugDrawer({
                     <span className="rounded border border-[#9B7BD4]/40 px-1.5 py-0.5 text-[#D8C4FF]">
                       {selectedTrace.botName}
                     </span>
+                    {selectedTrace.kind === 'playerCoach' && (
+                      <span className="rounded border border-[#A78BFA]/45 bg-[#221838] px-1.5 py-0.5 text-[#E2D4FF]">
+                        灵魂搭档（玩家侧）
+                      </span>
+                    )}
                     <span>{TRIGGER_LABEL[selectedTrace.trigger]}</span>
                     <span>第 {selectedTrace.handNumber} 手 · {STREET_LABEL[selectedTrace.street]}</span>
                     {selectedTrace.endedAt ? (
@@ -414,6 +479,17 @@ export function AgentDebugDrawer({
                       {selectedTrace.observation}
                     </pre>
                   </section>
+
+                  {selectedTrace.finalText && (
+                    <section data-testid="agent-debug-final-text">
+                      <h3 className="mb-1 text-[11px] font-semibold text-[#8CC9AA]">
+                        LLM 最终回复
+                      </h3>
+                      <pre className="chat-scroll max-h-48 overflow-auto whitespace-pre-wrap break-words rounded border border-[#8CC9AA]/25 bg-[#0B1511] p-2 text-[11px] leading-relaxed text-[#D6F0E2]">
+                        {selectedTrace.finalText}
+                      </pre>
+                    </section>
+                  )}
 
                   {thinkingText && (
                     <section>

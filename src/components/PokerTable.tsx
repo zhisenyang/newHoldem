@@ -41,6 +41,7 @@ import {
   resolveSeatPositions,
 } from '../shared/tableOverview';
 import type {
+  AgentCoachView,
   BotChatStatus,
   ChatMessage,
   ClientPlayerView,
@@ -55,6 +56,7 @@ import type { AvatarImpactEvent, ImpactBubbleKind } from '../utils/avatarImpactF
 import { soundFx } from '../utils/soundFx';
 import { ActionDock } from './ActionDock';
 import { GtoCoachPanel } from './GtoCoachPanel';
+import { PlayerAgentCoachPanel } from './PlayerAgentCoachPanel';
 import {
   BlindSettingsModal,
   type BotChatConfigRequest,
@@ -114,6 +116,9 @@ interface PokerTableProps {
   ) => void;
   onToggleBotAutoReveal?: (enabled: boolean) => void;
   onToggleCoachMode?: (enabled: boolean) => void;
+  onToggleAgentCoachMode?: (enabled: boolean) => void;
+  onRequestAgentCoach?: () => void;
+  agentCoachView?: AgentCoachView | null;
   onAction: (action: PlayerAction) => void;
   onSendChat: (text: string) => void;
   onRetryAgent?: (botId: string) => void;
@@ -174,6 +179,9 @@ export function PokerTable({
   onUpdateSquidSettings,
   onToggleBotAutoReveal,
   onToggleCoachMode,
+  onToggleAgentCoachMode,
+  onRequestAgentCoach,
+  agentCoachView,
   onAction,
   onSendChat,
   onRetryAgent,
@@ -912,7 +920,7 @@ export function PokerTable({
 
         {/* Clean Unboxed Right Controls */}
         <nav aria-label="牌桌工具" className="flex items-center gap-1 sm:gap-3 shrink-0">
-          {table.botEngine === 'agent' && table.agentDebugEnabled && onOpenAgentDebug && (
+          {(table.botEngine === 'agent' || table.agentCoachMode) && table.agentDebugEnabled && onOpenAgentDebug && (
             <button
               type="button"
               data-testid="open-agent-debug-btn"
@@ -1691,6 +1699,15 @@ export function PokerTable({
             />
           )}
 
+          {table.agentCoachMode && (
+            <PlayerAgentCoachPanel
+              view={agentCoachView ?? table.myAgentCoach}
+              isMyTurn={Boolean(table.myAvailableActions)}
+              isReconnecting={isReconnecting}
+              onRequest={onRequestAgentCoach}
+            />
+          )}
+
           {table.coachMode && (
             <GtoCoachPanel
               advice={table.myGtoCoach}
@@ -1755,6 +1772,7 @@ export function PokerTable({
         onSaveSquid={onUpdateSquidSettings}
         onToggleBotAutoReveal={onToggleBotAutoReveal}
         onToggleCoachMode={onToggleCoachMode}
+        onToggleAgentCoachMode={onToggleAgentCoachMode}
         onConfigureBotChat={onConfigureBotChat}
         onClose={() => setBlindModalOpen(false)}
       />

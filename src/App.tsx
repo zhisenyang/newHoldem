@@ -23,6 +23,7 @@ import {
 import { sanitizeAvatar } from "./shared/avatarUtils";
 import { appendChatHistory, MAX_CHAT_HISTORY } from "./shared/chatUtils";
 import type {
+  AgentCoachView,
   AgentDecisionTrace,
   BotChatStatus,
   BotEngine,
@@ -175,6 +176,9 @@ export default function App() {
   const [agentDebugTraces, setAgentDebugTraces] = useState<
     AgentDecisionTrace[]
   >([]);
+  const [agentCoachLive, setAgentCoachLive] = useState<AgentCoachView | null>(
+    null,
+  );
 
   const { profile, updatePreferences, syncMatchOutcomeToCloud } = useAuth();
 
@@ -404,12 +408,51 @@ export default function App() {
           setLeaderboard(msg.entries);
         } else if (msg.type === "table_state") {
           setTable(msg.state);
+          setAgentCoachLive((prev) => {
+            const next = msg.state.myAgentCoach ?? null;
+            if (
+              prev &&
+              next &&
+              prev.requestId === next.requestId &&
+              next.status === "thinking" &&
+              next.text.length < prev.text.length
+            ) {
+              return { ...next, text: prev.text };
+            }
+            return next;
+          });
           setScreen("playing");
           setErrorMsg(
             msg.state.squidGame
               ? null
               : "服务端进程版本过旧，请重启服务端（npm run dev）以启用鱿鱼模式与最新功能",
           );
+        } else if (msg.type === "agent_coach_update") {
+          if (joinedRoomRef.current?.roomId !== msg.roomId) return;
+          setAgentCoachLive((prev) => {
+            if (!msg.coach) return null;
+            if (
+              prev &&
+              prev.requestId === msg.coach.requestId &&
+              msg.coach.status === "thinking" &&
+              msg.coach.text.length < prev.text.length
+            ) {
+              return { ...msg.coach, text: prev.text };
+            }
+            return msg.coach;
+          });
+        } else if (msg.type === "agent_coach_text") {
+          if (joinedRoomRef.current?.roomId !== msg.roomId) return;
+          setAgentCoachLive((prev) => {
+            if (
+              !prev ||
+              prev.requestId !== msg.requestId ||
+              prev.status !== "thinking"
+            ) {
+              return prev;
+            }
+            return { ...prev, text: prev.text + msg.delta };
+          });
         } else if (msg.type === "chat_history") {
           setChatMessages(msg.messages);
         } else if (msg.type === "chat_message") {
@@ -437,13 +480,22 @@ export default function App() {
               botName?: string;
               handNumber?: number;
               street?: AgentDecisionTrace["street"];
+              playerCoach?: boolean;
             } | null;
             const placeholder: AgentDecisionTrace = {
               id: msg.traceId,
               roomId: msg.roomId,
               botId: msg.botId,
               botName: data?.botName ?? msg.botId,
-              trigger: data?.trigger === "reaction" ? "mention" : "turn",
+              ...(data?.playerCoach ? { kind: "playerCoach" as const } : {}),
+              trigger:
+                data?.trigger === "reaction"
+                  ? "mention"
+                  : data?.trigger === "manual"
+                    ? "manual"
+                    : data?.trigger === "retry"
+                      ? "retry"
+                      : "turn",
               handNumber: data?.handNumber ?? 0,
               street: data?.street ?? "waiting",
               startedAt: msg.event.at,
@@ -516,6 +568,7 @@ export default function App() {
           setAgentDebugOpen(false);
           setAgentDebugEnabled(false);
           setAgentDebugTraces([]);
+          setAgentCoachLive(null);
           setLastNudge(null);
           setScreen("title");
           setErrorMsg(msg.reason);
@@ -920,6 +973,7 @@ export default function App() {
       tournamentBaseMinutes?: number;
       squidConfig?: Partial<SquidGameConfig>;
       coachMode?: boolean;
+      agentCoachMode?: boolean;
     }): Promise<RoomSummary | null> => {
       try {
         const authToken = localStorage.getItem("velvet_holdem_auth_token");
@@ -1002,6 +1056,7 @@ export default function App() {
     setAgentDebugOpen(false);
     setAgentDebugEnabled(false);
     setAgentDebugTraces([]);
+    setAgentCoachLive(null);
     setLastNudge(null);
     setScreen("title");
   }, [sendWs]);
@@ -1361,6 +1416,13 @@ export default function App() {
             onToggleCoachMode={(enabled) =>
               sendWs({ type: "toggle_coach_mode", enabled })
             }
+            onToggleAgentCoachMode={(enabled) =>
+              sendWs({ type: "toggle_agent_coach_mode", enabled })
+            }
+            onRequestAgentCoach={() =>
+              sendWs({ type: "agent_coach_request" })
+            }
+            agentCoachView={agentCoachLive}
             onAction={handleAction}
             onSendChat={(text) => sendWs({ type: "send_chat", text })}
             onRetryAgent={handleRetryAgent}

@@ -183,7 +183,7 @@ const ChatSchema = Type.Object({
   text: Type.String({
     maxLength: 80,
     description:
-      '要在牌桌公开聊天里说的话（尽量 1~25 字或表情，不超过 40 字）；牌局进行中禁止提及底牌、手牌、牌型、点数或花色，本手结束后可自由聊',
+      '要在牌桌公开聊天里说的话（尽量 1~25 字或表情，不超过 40 字）；可自由多次调用，不限制发言条数；牌局进行中禁止提及底牌、手牌、牌型、点数或花色，本手结束后可自由聊',
   }),
 });
 
@@ -209,7 +209,7 @@ export function createAgentTools(
     name: 'poker_action',
     label: '出牌',
     description:
-      '提交你本轮的最终动作，只能在轮到你行动时使用。amount = 本街加注到的累计总额。调用成功即结束你的回合。',
+      '提交你本轮的动作，只能在轮到你行动时使用。amount = 本街加注到的累计总额。动作提交成功后立即生效，但不会结束本轮：你可以继续调用 table_chat 发言，或输出最终文本回复；回复完成后本轮才结束。同一回合只能提交一次。',
     parameters: ActionSchema,
     execute: async (_toolCallId, params) => {
       const normalized: AgentActionParams = {
@@ -221,14 +221,18 @@ export function createAgentTools(
         throw new Error(result.error);
       }
       return {
-        content: [{ type: 'text', text: `已执行：${result.label}` }],
+        content: [
+          {
+            type: 'text',
+            text: `已执行：${result.label}（动作已生效；可继续发言或直接输出最终回复，回复完成后本轮结束）`,
+          },
+        ],
         details: {
           action: normalized.action,
           amount: normalized.amount,
           label: result.label,
           appliedAction: result.appliedAction,
         },
-        terminate: true,
       };
     },
   };
@@ -237,7 +241,7 @@ export function createAgentTools(
     name: 'table_chat',
     label: '牌桌聊天',
     description:
-      '可选工具：在牌桌公开聊天说一句简短自然的话（1~25 字或表情，不超过 40 字）。可以自由发言，不必每次都说；牌局进行中禁止提及自己的底牌、手牌、牌型、点数或花色，本手结束后可自由发言。',
+      '可选工具：在牌桌公开聊天说一句简短自然的话（1~25 字或表情，不超过 40 字）。可自由多次调用，不限制发言条数，不必每次都说；牌局进行中禁止提及自己的底牌、手牌、牌型、点数或花色，本手结束后可自由发言。',
     parameters: ChatSchema,
     execute: async (_toolCallId, params, signal) => {
       const result = await bridge.sendChat(params.text, signal);
@@ -289,8 +293,11 @@ function defaultSleep(ms: number, signal?: AbortSignal): Promise<void> {
 }
 
 export function createChatLimiter(options: ChatLimiterOptions = {}): ChatLimiter {
-  const maxPerActivation = Math.max(1, options.maxPerActivation ?? 4);
-  const minIntervalMs = Math.max(0, options.minIntervalMs ?? 1200);
+  const rawMax = options.maxPerActivation ?? Number.POSITIVE_INFINITY;
+  const maxPerActivation = Number.isFinite(rawMax)
+    ? Math.max(1, rawMax)
+    : Number.POSITIVE_INFINITY;
+  const minIntervalMs = Math.max(0, options.minIntervalMs ?? 0);
   const now = options.now ?? (() => Date.now());
   const sleep = options.sleep ?? defaultSleep;
   let count = 0;

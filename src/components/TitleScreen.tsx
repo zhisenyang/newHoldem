@@ -69,6 +69,7 @@ interface TitleScreenProps {
     tournamentBaseMinutes?: number;
     squidConfig?: Partial<SquidGameConfig>;
     coachMode?: boolean;
+    agentCoachMode?: boolean;
   }) => Promise<RoomSummary | null>;
   onDeleteRoom: (roomId: string) => Promise<void> | void;
   onOpenPersonalCenter: (tab?: PersonalCenterTab) => void;
@@ -150,6 +151,7 @@ export function TitleScreen({
     createDefaultSquidConfig(20)
   );
   const [coachMode, setCoachMode] = useState<boolean>(false);
+  const [agentCoachMode, setAgentCoachMode] = useState<boolean>(false);
   const [creating, setCreating] = useState(false);
 
   const selectGameMode = (mode: RoomGameMode) => {
@@ -276,6 +278,7 @@ export function TitleScreen({
           ? sanitizeSquidConfig(squidConfig, effectiveBb, squidConfig)
           : undefined,
         coachMode,
+        agentCoachMode,
       });
       if (created) {
         setNewTableName('');
@@ -283,6 +286,7 @@ export function TitleScreen({
         setBotAutoReveal(false);
         setSquidConfig(createDefaultSquidConfig(20));
         setCoachMode(false);
+        setAgentCoachMode(false);
         setCreateOpen(false);
         openSeatModalForRoom(created.roomId, created.tableName);
       }
@@ -921,6 +925,35 @@ export function TitleScreen({
                 </span>
               </label>
 
+              <label
+                htmlFor="create-agent-coach-mode-checkbox"
+                className="flex items-start gap-2.5 rounded border border-[#A78BFA]/25 bg-[#0D0A17]/75 px-3 py-2.5 cursor-pointer hover:border-[#A78BFA]/45 transition-colors select-none"
+              >
+                <input
+                  id="create-agent-coach-mode-checkbox"
+                  data-testid="agent-coach-mode-checkbox"
+                  type="checkbox"
+                  checked={agentCoachMode}
+                  onChange={(e) => setAgentCoachMode(e.target.checked)}
+                  className="mt-0.5 h-4 w-4 shrink-0 rounded border-white/25 bg-[#101416] accent-[#A78BFA] cursor-pointer"
+                />
+                <span className="min-w-0 flex-1">
+                  <span className="flex items-center justify-between gap-2 text-xs font-medium text-[#E8EDE9]">
+                    <span>灵魂搭档（玩家侧 Agent 中文解析与建议）</span>
+                    <span
+                      className={`text-[10px] font-semibold ${
+                        agentCoachMode ? 'text-[#C9B8F2]' : 'text-[#7D8882]'
+                      }`}
+                    >
+                      {agentCoachMode ? '已开启' : '未开启'}
+                    </span>
+                  </span>
+                  <span className="mt-0.5 block text-[11px] text-[#838D88]">
+                    轮到你时由 LLM 给出简短中文决策解析与建议动作，只给建议、不代打（仅自己可见；需服务端已配置 AGENT_BOT_API_KEY）
+                  </span>
+                </span>
+              </label>
+
               {/* Multi-dimensional Squid Game Config */}
               <div className="rounded border border-white/[0.08] bg-[#080A0B]/70 p-3 space-y-3">
                 <label
@@ -1108,6 +1141,12 @@ export function TitleScreen({
                         <>
                           <span aria-hidden="true">·</span>
                           <span className="text-[#8CC9AA] font-medium">教练</span>
+                        </>
+                      )}
+                      {room.agentCoachMode && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span className="text-[#C9B8F2] font-medium">灵魂搭档</span>
                         </>
                       )}
                       {room.squidEnabled && (

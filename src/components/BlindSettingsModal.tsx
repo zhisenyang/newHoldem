@@ -50,6 +50,7 @@ interface BlindSettingsModalProps {
   ) => void;
   onToggleBotAutoReveal?: (enabled: boolean) => void;
   onToggleCoachMode?: (enabled: boolean) => void;
+  onToggleAgentCoachMode?: (enabled: boolean) => void;
   onConfigureBotChat?: (
     params: BotChatConfigRequest
   ) => Promise<{ ok: boolean; error?: string; status?: BotChatStatus }>;
@@ -149,6 +150,7 @@ export function BlindSettingsModal({
   onSaveSquid,
   onToggleBotAutoReveal,
   onToggleCoachMode,
+  onToggleAgentCoachMode,
   onConfigureBotChat,
   onClose,
 }: BlindSettingsModalProps) {
@@ -960,6 +962,57 @@ export function BlindSettingsModal({
                         className={`inline-block h-3.5 w-3.5 rounded-full transition-transform ${
                           table.coachMode
                             ? 'translate-x-[17px] bg-[#F3DFAC]'
+                            : 'translate-x-[2px] bg-[#78847E]'
+                        }`}
+                      />
+                    </span>
+                  </button>
+                </div>
+              </section>
+            )}
+
+            {onToggleAgentCoachMode && (
+              <section className="space-y-2.5">
+                <div className="flex items-baseline justify-between gap-2">
+                  <div className="text-xs font-medium text-[#D6DDD9]">
+                    灵魂搭档（玩家侧 Agent）
+                  </div>
+                  <span className="text-[11px] text-[#727E78]">
+                    {isHost ? '本桌全局生效' : '仅房主可修改'}
+                  </span>
+                </div>
+                <div className="rounded-lg border border-white/[0.07] bg-[#080A0C]">
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={Boolean(table.agentCoachMode)}
+                    disabled={!isHost}
+                    data-testid="settings-agent-coach-toggle"
+                    onClick={() =>
+                      onToggleAgentCoachMode(!table.agentCoachMode)
+                    }
+                    className="flex w-full items-center justify-between gap-3 px-3.5 py-2.5 text-left transition-colors hover:bg-white/[0.02] disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer"
+                  >
+                    <div>
+                      <div className="text-xs text-[#DCE2DF]">
+                        轮到自己时由 LLM 给出中文解析与建议
+                      </div>
+                      <div className="mt-0.5 text-[11px] text-[#727E78]">
+                        只给建议不代打，能看到自己底牌与公开牌局信息（仅自己可见）
+                      </div>
+                    </div>
+                    <span
+                      aria-hidden="true"
+                      className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition-colors ${
+                        table.agentCoachMode
+                          ? 'border-[#A78BFA]/70 bg-[#A78BFA]/26'
+                          : 'border-white/[0.12] bg-[#161B1D]'
+                      }`}
+                    >
+                      <span
+                        className={`inline-block h-3.5 w-3.5 rounded-full transition-transform ${
+                          table.agentCoachMode
+                            ? 'translate-x-[17px] bg-[#E2D4FF]'
                             : 'translate-x-[2px] bg-[#78847E]'
                         }`}
                       />

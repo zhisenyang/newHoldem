@@ -36,6 +36,7 @@ export interface AgentDebugStoreOptions {
 export interface BeginTraceInput {
   botId: string;
   botName: string;
+  kind?: 'agent' | 'playerCoach';
   trigger: AgentTrigger;
   handNumber: number;
   street: StreetPhase;
@@ -73,6 +74,7 @@ export class AgentDebugStore {
       roomId: this.roomId,
       botId: input.botId,
       botName: input.botName,
+      ...(input.kind ? { kind: input.kind } : {}),
       trigger: input.trigger,
       handNumber: input.handNumber,
       street: input.street,
@@ -262,10 +264,17 @@ export class AgentTraceHandle {
     this.push('action', { action, label });
   }
 
-  finish(result: { error?: string; finalAction?: PlayerAction } = {}): void {
+  finish(result: {
+    error?: string;
+    finalAction?: PlayerAction;
+    finalText?: string;
+    finalLabel?: string;
+  } = {}): void {
     if (this.finished) return;
     this.flushStream();
     if (result.finalAction) this.trace.finalAction = result.finalAction;
+    if (result.finalText) this.trace.finalText = result.finalText;
+    if (result.finalLabel) this.trace.finalLabel = result.finalLabel;
     if (result.error) this.trace.error = result.error;
     const hasUsage =
       this.usageTotals.input > 0 ||

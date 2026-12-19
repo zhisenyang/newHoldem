@@ -92,6 +92,7 @@ export interface TableStateOptions {
   squidConfig?: Partial<SquidGameConfig>;
   tournamentBaseDurationSec?: number;
   coachMode?: boolean;
+  agentCoachMode?: boolean;
 }
 
 export function createTableState(
@@ -118,6 +119,7 @@ export function createTableState(
     roomId,
     hostId: null,
     coachMode: Boolean(options.coachMode),
+    agentCoachMode: Boolean(options.agentCoachMode),
     gameMode,
     tournamentLevel: 1,
     tournamentLevelStartedAt: null,
@@ -1889,6 +1891,7 @@ export function sanitizeTableForPlayer(state: TableState, viewerId: string): Cli
     hostId: state.hostId,
     botEngine: state.botEngine,
     coachMode: Boolean(state.coachMode),
+    agentCoachMode: Boolean(state.agentCoachMode),
     gameMode: state.gameMode ?? 'cash',
     tournamentLevel: state.tournamentLevel ?? 1,
     tournamentLevelStartedAt: state.tournamentLevelStartedAt ?? null,
@@ -1931,6 +1934,7 @@ export function sanitizeTableForPlayer(state: TableState, viewerId: string): Cli
     myAvailableActions: getAvailableActions(state, viewerId),
     myHandEvaluation,
     myGtoCoach: null,
+    myAgentCoach: null,
     squidGame: squidState,
   };
 }

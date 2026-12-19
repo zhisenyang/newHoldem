@@ -180,6 +180,7 @@ export class AgentPlayer {
   private runAssistantMessageCount = 0;
   private currentMessageSawText = false;
   private currentMessageSawThinking = false;
+  private lastAssistantText = '';
 
   private idleWaiters: Array<() => void> = [];
 
@@ -193,13 +194,14 @@ export class AgentPlayer {
     this.reactionStaleMs = options.reactionStaleMs ?? 10_000;
     this.maxNoActionReminders = options.maxNoActionReminders ?? 3;
     this.maxAssistantMessagesPerPrompt =
-      options.maxAssistantMessagesPerPrompt ?? 8;
+      options.maxAssistantMessagesPerPrompt ?? 100;
     this.systemPrompt = buildSystemPrompt(options.botName);
     this.runtime = options.runtimeProvider();
     this.config = this.runtime.config;
     this.chatLimiter = createChatLimiter({
-      maxPerActivation: options.chatMaxPerActivation ?? 4,
-      minIntervalMs: options.chatMinIntervalMs ?? 1200,
+      maxPerActivation:
+        options.chatMaxPerActivation ?? Number.POSITIVE_INFINITY,
+      minIntervalMs: options.chatMinIntervalMs ?? 0,
       now: this.now,
       sleep: options.sleep,
     });
@@ -472,12 +474,6 @@ export class AgentPlayer {
         return this.runtime.ok ? this.runtime.apiKey : undefined;
       },
       toolExecution: 'sequential',
-      afterToolCall: async ({ assistantMessage }) => {
-        const hasPokerAction = assistantMessage.content.some(
-          (block) => block.type === 'toolCall' && block.name === 'poker_action',
-        );
-        return hasPokerAction ? { terminate: true } : undefined;
-      },
       maxRetryDelayMs: 30_000,
     });
     this.agent = agent;
@@ -510,12 +506,13 @@ export class AgentPlayer {
     if (event.type === 'message_end') {
       if (event.message.role !== 'assistant') return;
       const message = event.message as AssistantMessage;
-      if (!this.currentMessageSawText) {
-        const text = message.content
-          .filter((block) => block.type === 'text')
-          .map((block) => (block.type === 'text' ? block.text : ''))
-          .join('');
-        if (text) trace?.stream('text', text);
+      const fullText = message.content
+        .filter((block) => block.type === 'text')
+        .map((block) => (block.type === 'text' ? block.text : ''))
+        .join('');
+      if (fullText) this.lastAssistantText = fullText;
+      if (!this.currentMessageSawText && fullText) {
+        trace?.stream('text', fullText);
       }
       if (!this.currentMessageSawThinking) {
         const thinking = message.content
@@ -838,6 +835,7 @@ export class AgentPlayer {
     this.activationHandNumber = state.handNumber;
     this.actionSubmitted = false;
     this.finalAction = undefined;
+    this.lastAssistantText = '';
     this.chatLimiter.reset();
     this.setPlayerStatus('thinking', null);
 
@@ -862,12 +860,16 @@ export class AgentPlayer {
       this.activeTrace = null;
       return;
     }
-    if (first.error) {
-      this.setBlockingError(first.error);
+    if (this.actionSubmitted) {
+      // The action is already applied and the turn has advanced. If the
+      // post-action final reply failed, record it on the trace but do not
+      // pause the table on a stale seat.
+      if (first.error) trace?.push('error', { message: first.error });
+      this.completeTurn(task, trace);
       return;
     }
-    if (this.actionSubmitted) {
-      this.completeTurn(task, trace);
+    if (first.error) {
+      this.setBlockingError(first.error);
       return;
     }
 
@@ -884,12 +886,13 @@ export class AgentPlayer {
         this.activeTrace = null;
         return;
       }
-      if (result.error) {
-        this.setBlockingError(result.error);
+      if (this.actionSubmitted) {
+        if (result.error) trace?.push('error', { message: result.error });
+        this.completeTurn(task, trace);
         return;
       }
-      if (this.actionSubmitted) {
-        this.completeTurn(task, trace);
+      if (result.error) {
+        this.setBlockingError(result.error);
         return;
       }
     }
@@ -903,17 +906,24 @@ export class AgentPlayer {
     trace: AgentTraceHandle | null,
   ): void {
     this.lastCompletedTurnKey = task.turnKey;
-    this.updateIdleWithoutPush();
-    trace?.finish({ finalAction: this.finalAction });
+    const changed = this.updateIdleWithoutPush();
+    trace?.finish({
+      finalAction: this.finalAction,
+      finalText: this.lastAssistantText || undefined,
+    });
     this.activeTrace = null;
+    if (changed) this.deps.onStatusChange?.();
   }
 
-  private updateIdleWithoutPush(): void {
+  private updateIdleWithoutPush(): boolean {
     const state = this.deps.getState();
     const player = state.players.find((p) => p.id === this.botId);
-    if (!player) return;
+    if (!player) return false;
+    const changed =
+      player.agentStatus !== 'idle' || (player.agentError ?? null) !== null;
     player.agentStatus = 'idle';
     player.agentError = null;
+    return changed;
   }
 
   private setBlockingError(message: string): void {
@@ -939,6 +949,7 @@ export class AgentPlayer {
     this.activationHandNumber = state.handNumber;
     this.actionSubmitted = false;
     this.finalAction = undefined;
+    this.lastAssistantText = '';
     this.chatLimiter.reset();
     this.setPlayerStatus('thinking', null);
 
@@ -974,7 +985,7 @@ export class AgentPlayer {
       this.resetReactionStatus();
       return;
     }
-    trace?.finish({});
+    trace?.finish({ finalText: this.lastAssistantText || undefined });
     this.activeTrace = null;
     this.resetReactionStatus();
   }
@@ -1008,10 +1019,10 @@ export class AgentPlayer {
     const player = state.players.find((p) => p.id === this.botId);
     if (!player) return { ok: false, error: '你的座位已不存在' };
 
-    const previousStatus = player.agentStatus ?? 'idle';
+    const previousStatus = player.agentStatus ?? 'thinking';
     this.actionSubmitted = true;
-    player.agentStatus = 'idle';
-    player.agentError = null;
+    // Keep the seat in 'thinking' until the model's final reply completes:
+    // poker_action applies immediately but does not end the activation.
     const result = this.deps.applyAction(this.botId, validated.action);
     if (!result.ok) {
       this.actionSubmitted = false;
